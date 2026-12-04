@@ -28,7 +28,7 @@ use crate::renderer::hf::{HfChatRenderer, MultimodalRenderInfo};
 use crate::renderer::{
     DeepSeekV4ChatRenderer, DeepSeekV32ChatRenderer, DeepSeekV41ChatRenderer, DynChatRenderer,
     ErgoChatRenderer, Glm5NextChatRenderer, HarmonyChatRenderer, InklingChatRenderer,
-    KimiK3ChatRenderer, KimiK3Variant,
+    KimiK3ChatRenderer, KimiK3Variant, Qwen4ChatRenderer,
 };
 use crate::request::ChatRequest;
 use crate::{DynChatOutputProcessor, RendererSelection};
@@ -148,6 +148,10 @@ impl HfChatBackend {
                     .with_multimodal(model_type == "glm5_next")
                     .with_tokenizer(tokenizer.clone())?,
             ),
+            RendererSelection::Qwen4 => Arc::new(Qwen4ChatRenderer::new(
+                tokenizer.clone(),
+                options.default_chat_template_kwargs,
+            )),
         };
 
         info!(
