@@ -569,6 +569,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
 
     def quantize_draft_rows(self, quantization: str) -> None:
         from vllm.logger import init_logger
+        from vllm.model_executor.layers.quantization.online import lm_head as olh
         from vllm.model_executor.layers.quantization.online.lm_head import (
             quantized_lm_head_copy,
         )
@@ -590,6 +591,10 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
         )
         replace_parameter(rows, "weight", w)
         self._draft_rows_q = quantized_lm_head_copy(rows, quantization)
+        # vllm#59973 (e037067e) registers every copy against its source for
+        # re-derivation on reload; that strong reference would keep these BF16
+        # rows resident. The draft rows are not reloadable here, so unregister.
+        olh._SOURCES.pop(self._draft_rows_q, None)
         # The BF16 rows are no longer read; keep only their coordinates.
         self._draft_vocab_cache = (k, start, lo, hi, None)
         del rows, w

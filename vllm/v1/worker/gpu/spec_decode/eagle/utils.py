@@ -68,11 +68,18 @@ def share_target_lm_head(
             )
         return None
     head = target_lm_head
-    if quantization is not None:
+    # A reduced-vocabulary drafter reads only its own rows, so it quantizes
+    # those itself and keeps the shared head.
+    own_rows = quantization is not None and getattr(
+        draft_model, "wants_own_draft_rows", lambda _head: False
+    )(target_lm_head)
+    if quantization is not None and not own_rows:
         head = quantized_lm_head_copy(target_lm_head, quantization)
     if draft_lm_head is not None:
         del draft_model.lm_head
     draft_model.lm_head = head
+    if own_rows:
+        draft_model.quantize_draft_rows(quantization)
     return head
 
 
