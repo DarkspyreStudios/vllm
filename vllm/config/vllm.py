@@ -96,6 +96,14 @@ _QWEN3_5_ARCHITECTURES = frozenset(
     }
 )
 
+# Architectures whose GDN (and PLE) layers run RecoverSSM under --use-replayssm.
+_QWEN4EXP_RECOVERSSM_ARCHS = (
+    "Qwen4ExpForCausalLM",
+    "Qwen4ExpForConditionalGeneration",
+    "Qwen4ExpMTP",
+    "Qwen4MoeForConditionalGeneration",
+)
+
 DEFAULT_BREAKABLE_CUDAGRAPH_ARCHITECTURES = frozenset(
     {
         "AliceAIForCausalLM",
@@ -3921,10 +3929,13 @@ class VllmConfig:
             self.cache_config.use_kda_recoverssm = False
             return self
 
+        # Qwen4Exp's GDN and PLE layers run RecoverSSM under speculative decoding,
+        # like KDA.
         kda_architectures = (
             "KimiLinearForCausalLM",
             "KimiK3ForConditionalGeneration",
             "KimiK31ForConditionalGeneration",
+            *_QWEN4EXP_RECOVERSSM_ARCHS,
         )
         is_kda_model = (
             self.model_config is not None
