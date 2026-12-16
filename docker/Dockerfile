@@ -220,7 +220,7 @@ COPY requirements/common.txt requirements/common.txt
 COPY requirements/cuda.txt requirements/cuda.txt
 COPY tools/use_existing_torch.py tools/use_existing_torch.py
 COPY pyproject.toml pyproject.toml
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=requirements/rubin-prerelease.txt,target=/tmp/vllm-requirements/rubin-prerelease.txt,ro \
     if [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ] && \
         [ ! -f /tmp/vllm-requirements/rubin-prerelease.txt ]; then \
@@ -273,7 +273,7 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 # Track PyTorch lib versions used during build and match in downstream instances.
 # We do this for both nightly and release so we can strip dependencies/*.txt as needed.
 # Otherwise library dependencies can upgrade/downgrade torch incorrectly.
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip freeze | grep -i "^torch=\|^torchvision=\|^torchaudio=" > torch_lib_versions.txt \
     && TORCH_LIB_VERSIONS=$(cat torch_lib_versions.txt | xargs) \
     && echo "Installed torch libs: ${TORCH_LIB_VERSIONS}"
@@ -304,7 +304,7 @@ ARG max_jobs=2
 WORKDIR /workspace
 COPY requirements/build/hybrid-test-deps.txt requirements/build/hybrid-test-deps.txt
 COPY tools/build_hybrid_test_wheels.sh tools/build_hybrid_test_wheels.sh
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     mkdir -p /wheels \
     && if [ "$TARGETPLATFORM" = "linux/arm64" ] || [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then exit 0; fi \
     && uv pip install --python /opt/venv/bin/python3 --require-hashes --reinstall \
@@ -332,7 +332,7 @@ RUN dnf install -y --setopt=install_weak_deps=False make perl-core \
 WORKDIR /workspace
 
 COPY requirements/build/rust.txt requirements/build/rust.txt
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip install --python /opt/venv/bin/python3 -r requirements/build/rust.txt
 
 # Copy only the Rust build inputs; tools/build_rust.sh publishes artifacts needed
@@ -400,7 +400,7 @@ ENV UV_INDEX_STRATEGY="unsafe-best-match"
 # Use copy mode to avoid hardlink failures with Docker cache mounts
 ENV UV_LINK_MODE=copy
 
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then \
         echo "Installing build requirements with Rubin prerelease PyTorch..." \
         && python3 tools/use_existing_torch.py --prefix \
@@ -448,7 +448,7 @@ ARG VLLM_MAIN_CUDA_VERSION=""
 ENV SETUPTOOLS_SCM_PRETEND_VERSION="0.0.0+csrc.build"
 
 # Use existing torch for nightly and Rubin prerelease builds
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${PYTORCH_NIGHTLY}" = "1" ] || \
         [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then \
         python3 tools/use_existing_torch.py --prefix; \
@@ -465,7 +465,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Build the vLLM wheel
 # if USE_SCCACHE is set, use sccache to speed up compilation
 # AWS credentials mounted at ~/.aws/credentials for sccache S3 auth (optional)
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=secret,id=aws-credentials,target=/root/.aws/credentials,required=false \
     if [ "$USE_SCCACHE" = "1" ]; then \
         if [ -n "${SCCACHE_ENDPOINT}" ]; then export SCCACHE_ENDPOINT="${SCCACHE_ENDPOINT}"; fi \
@@ -484,7 +484,7 @@ ARG vllm_target_device="cuda"
 ENV VLLM_TARGET_DEVICE=${vllm_target_device}
 ENV CCACHE_DIR=/root/.cache/ccache
 RUN --mount=type=cache,target=/root/.cache/ccache \
-    --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "$USE_SCCACHE" != "1" ]; then \
         # Clean any existing CMake artifacts
         rm -rf .deps && \
@@ -536,7 +536,7 @@ COPY tools/ep_kernels/patches /tmp/patches
 ARG DEEPEP_COMMIT_HASH=a56d6156febcd9976e55adc85b5155bfac9f28f8
 ARG NVSHMEM_VER
 ARG NCCL_VERSION
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     mkdir -p /tmp/ep_kernels_workspace/dist && \
     CUDA_MAJOR=$(echo $CUDA_VERSION | cut -d. -f1) && \
     if [ -n "$NCCL_VERSION" ]; then \
@@ -584,7 +584,7 @@ ENV UV_INDEX_STRATEGY="unsafe-best-match"
 # Use copy mode to avoid hardlink failures with Docker cache mounts
 ENV UV_LINK_MODE=copy
 
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then \
         echo "Installing build requirements with Rubin prerelease PyTorch..." \
         && python3 tools/use_existing_torch.py --prefix \
@@ -626,14 +626,14 @@ ENV VLLM_TARGET_DEVICE=${vllm_target_device}
 ENV VLLM_SKIP_PRECOMPILED_VERSION_SUFFIX=1
 
 # Use existing torch for nightly and Rubin prerelease builds
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${PYTORCH_NIGHTLY}" = "1" ] || \
         [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then \
         python3 tools/use_existing_torch.py --prefix; \
     fi
 
 # Build the vLLM wheel
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=.git,target=.git \
     if [ "${vllm_target_device}" = "cuda" ]; then \
         export VLLM_USE_PRECOMPILED=1; \
@@ -700,7 +700,7 @@ COPY requirements/dev.txt requirements/dev.txt
 COPY pyproject.toml pyproject.toml
 COPY tools/use_existing_torch.py tools/use_existing_torch.py
 COPY --from=base /workspace/torch_lib_versions.txt torch_lib_versions.txt
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${PYTORCH_NIGHTLY}" = "1" ]; then \
         echo "Installing dev requirements plus torch nightly..." \
         && python3 tools/use_existing_torch.py --prefix \
@@ -919,7 +919,7 @@ ENV VLLM_CUDA_COMPATIBILITY_PATH=/usr/local/cuda/compat
 ARG PYTORCH_CUDA_INDEX_BASE_URL
 COPY requirements/common.txt /tmp/common.txt
 COPY requirements/cuda.txt /tmp/requirements-cuda.txt
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=requirements/rubin-prerelease.txt,target=/tmp/vllm-requirements/rubin-prerelease.txt,ro \
     if [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ] && \
         [ ! -f /tmp/vllm-requirements/rubin-prerelease.txt ]; then \
@@ -982,7 +982,7 @@ RUN set -eux; \
 ARG TIMM_VERSION=">=1.0.17"
 ARG RUNAI_MODEL_STREAMER_VERSION=">=0.17.1"
 ARG GGUF_VERSION=">=0.19.0"
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip install --system accelerate 'modelscope<1.38' \
         "timm${TIMM_VERSION}" "runai-model-streamer[s3,gcs,azure]${RUNAI_MODEL_STREAMER_VERSION}" \
         "gguf${GGUF_VERSION}"
@@ -1010,7 +1010,7 @@ COPY --from=base /workspace/torch_lib_versions.txt torch_lib_versions.txt
 # warm BuildKit agent can skip the install and ship a stale wheel.
 COPY --from=build /workspace/dist/wheel.sha256 /tmp/vllm-wheel.sha256
 RUN --mount=type=bind,from=build,src=/workspace/dist,target=/vllm-workspace/dist \
-    --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${PYTORCH_NIGHTLY}" = "1" ]; then \
         echo "Installing torch nightly..." \
         && uv pip install --system $(cat torch_lib_versions.txt | xargs) --pre \
@@ -1030,7 +1030,7 @@ RUN --mount=type=bind,from=build,src=/workspace/dist,target=/vllm-workspace/dist
 RUN ln -s "$(python3 -c 'import sysconfig; print(sysconfig.get_path("platlib"))')/vllm/vllm-rs" /usr/local/bin/vllm-rs \
     && vllm-rs --version
 
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
 . /etc/environment && \
 uv pip list
 
@@ -1042,7 +1042,7 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
 # and bind-mount the wheel for the actual install to keep it out of the image.
 COPY --from=build /tmp/ep_kernels_workspace/dist/wheels.sha256 /tmp/ep-kernels-wheels.sha256
 RUN --mount=type=bind,from=build,src=/tmp/ep_kernels_workspace/dist,target=/vllm-workspace/ep_kernels/dist \
-    --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip install --system ep_kernels/dist/*.whl --verbose \
         --extra-index-url ${PYTORCH_CUDA_INDEX_BASE_URL}/cu$(echo $CUDA_VERSION | cut -d. -f1,2 | tr -d '.')
 
@@ -1092,7 +1092,7 @@ COPY requirements/dev.txt requirements/dev.txt
 COPY pyproject.toml pyproject.toml
 COPY tools/use_existing_torch.py tools/use_existing_torch.py
 COPY --from=base /workspace/torch_lib_versions.txt torch_lib_versions.txt
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     CUDA_MAJOR="${CUDA_VERSION%%.*}"; \
     if [ "$CUDA_MAJOR" -ge 12 ]; then \
         if [ "${PYTORCH_NIGHTLY}" = "1" ]; then \
@@ -1122,7 +1122,7 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 # finished environment against the lock. Targets the stable x86_64 CUDA 13 image.
 COPY requirements/test/kv_connectors_cuda.txt requirements/test/kv_connectors_cuda.txt
 COPY tools/kv_connector_lock.py tools/kv_connector_lock.py
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${CUDA_VERSION%%.*}" = "13" ] && [ "${PYTORCH_NIGHTLY}" != "1" ] \
         && [ "$TARGETPLATFORM" != "linux/arm64" ]; then \
         uv pip freeze --system | sort > /tmp/kv-before.txt \
@@ -1152,7 +1152,7 @@ RUN --mount=type=bind,from=hybrid-test-wheels,source=/wheels,target=/tmp/hybrid-
 # requirements/test/quantization_deps.in): importing torchao initializes CUDA, which
 # breaks tests that fork, and an installed conch changes vLLM's kernel choice.
 COPY requirements/test/quantization_deps_cuda.txt requirements/test/quantization_deps_cuda.txt
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${CUDA_VERSION%%.*}" = "13" ] && [ "$TARGETPLATFORM" != "linux/arm64" ]; then \
         # The NCCL UV_OVERRIDE would enter --require-hashes as an unhashed requirement.
         env -u UV_OVERRIDE uv pip install --python python3 --require-hashes --no-deps \
@@ -1184,7 +1184,7 @@ ARG PYTORCH_NIGHTLY
 COPY --from=base /workspace/torch_lib_versions.txt torch_lib_versions.txt
 COPY --from=build /workspace/dist/wheel.sha256 /tmp/vllm-wheel.sha256
 RUN --mount=type=bind,from=build,src=/workspace/dist,target=/vllm-workspace/dist \
-    --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     if [ "${PYTORCH_NIGHTLY}" = "1" ]; then \
         echo "Installing torch nightly..." \
         && uv pip install --system $(cat torch_lib_versions.txt | xargs) --pre \
@@ -1205,7 +1205,7 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
 
 COPY --from=build /tmp/ep_kernels_workspace/dist/wheels.sha256 /tmp/ep-kernels-wheels.sha256
 RUN --mount=type=bind,from=build,src=/tmp/ep_kernels_workspace/dist,target=/vllm-workspace/ep_kernels/dist \
-    --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip install --system ep_kernels/dist/*.whl --verbose \
         --index-url https://pypi.org/simple \
         --extra-index-url ${PYTORCH_CUDA_INDEX_BASE_URL}/cu$(echo $CUDA_VERSION | cut -d. -f1,2 | tr -d '.') \
@@ -1220,7 +1220,7 @@ ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib64:${LD_LIBRARY_PATH}
 COPY --exclude=.git . /vllm-workspace/
 
 # install development dependencies (for testing)
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     uv pip install --system -e tests/vllm_test_utils
 
 # The installs above may move packages the KV connector layer relied on.
@@ -1276,7 +1276,7 @@ ENV UV_HTTP_TIMEOUT=500
 # Do not add +PTX here; see the main TORCH_CUDA_ARCH_LIST comment above.
 ARG torch_cuda_arch_list='7.5 8.0 8.6 8.9 9.0 10.0 11.0 12.0'
 ENV TORCH_CUDA_ARCH_LIST=${torch_cuda_arch_list}
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=requirements/kv_connectors.txt,target=/tmp/vllm-requirements/kv_connectors.txt,ro \
     --mount=type=bind,source=requirements/kv_connectors_cu12.txt,target=/tmp/vllm-requirements/kv_connectors_cu12.txt,ro \
     --mount=type=bind,source=requirements/test/kv_connectors_cuda.overrides,target=/tmp/vllm-requirements/kv_connectors.overrides,ro \
@@ -1363,7 +1363,7 @@ RUN if [ "$INSTALL_KV_CONNECTORS" = "true" ]; then \
 # last install that resolves dependencies: it restores the torch nightly and the
 # Triton it requires after the vLLM and KV connector installs above. Only the
 # nixl-cu12 cleanup below may follow it.
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=requirements/rubin-prerelease.txt,target=/tmp/vllm-requirements/rubin-prerelease.txt,ro \
     if [ "${INSTALL_RUBIN_PRERELEASE}" = "true" ]; then \
         echo "Installing Rubin prerelease requirements..." \
@@ -1379,7 +1379,7 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 # Rubin prerelease requirements pin nixl, and either would reinstall nixl-cu12.
 # Both wheels install the same example scripts and asio.pc, which the uninstall
 # removes, so reinstall nixl-cu13 to restore them.
-RUN --mount=type=cache,target=/opt/uv/cache \
+RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     set -eu; \
     NIXL_CU12_VERSION=$(python3 -c "import importlib.metadata as m; print(m.version('nixl-cu12'))" 2>/dev/null || true); \
     NIXL_CU13_VERSION=$(python3 -c "import importlib.metadata as m; print(m.version('nixl-cu13'))" 2>/dev/null || true); \
