@@ -39,6 +39,34 @@ if TYPE_CHECKING:
 
 logger = init_logger(__name__)
 
+# QWEN38_PINNED_EXPERT_COPY=1 stages each host-to-device
+# expert copy through one reusable pinned buffer, so the CUDA copy reads pinned
+# memory instead of a pageable (possibly file-backed) source. The copy stays
+# synchronous, so the buffer is free again when copy_ returns. Same bytes.
+_QWEN38_PINNED_STAGE: list[torch.Tensor] = []
+
+
+def _qwen38_expert_copy(dst: torch.Tensor, src: torch.Tensor) -> None:
+    import os
+
+    if (
+        os.environ.get("QWEN38_PINNED_EXPERT_COPY", "0") != "1"
+        or src.device.type != "cpu"
+        or dst.device.type != "cuda"
+        or not src.is_contiguous()
+        or src.numel() * src.element_size() < (64 << 10)
+    ):
+        copy_weight_(dst, src)
+        return
+    nbytes = src.numel() * src.element_size()
+    if not _QWEN38_PINNED_STAGE or _QWEN38_PINNED_STAGE[0].numel() < nbytes:
+        _QWEN38_PINNED_STAGE[:] = [
+            torch.empty(max(nbytes, 64 << 20), dtype=torch.uint8, pin_memory=True)
+        ]
+    stage = _QWEN38_PINNED_STAGE[0][:nbytes].view(src.dtype).view(src.shape)
+    stage.copy_(src)
+    copy_weight_(dst, stage)
+
 
 def _uses_global_input_scale(
     quant_method: FusedMoEMethodBase, weight_name: str
@@ -624,7 +652,7 @@ class RoutedExperts(PluggableLayer):
             hidden_dim=hidden_dim,
             shard_dim=shard_dim,
         )
-        copy_weight_(expert_data, loaded_weight)
+        _qwen38_expert_copy(expert_data, loaded_weight)
 
     def _load_w2(
         self,
@@ -675,7 +703,7 @@ class RoutedExperts(PluggableLayer):
             ):
                 copy_weight_(dst, src)
             return
-        copy_weight_(expert_data, loaded_weight)
+        _qwen38_expert_copy(expert_data, loaded_weight)
 
     def _load_single_value(
         self, param: torch.nn.Parameter, loaded_weight: torch.Tensor, expert_id: int
