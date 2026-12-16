@@ -652,6 +652,12 @@ class Qwen4ExpMTP(
             full.mul_(scale)
         return full
 
+    def is_unused_checkpoint_weight(self, name: str) -> bool:
+        # The drafter loads only MTP, embedding and head tensors. Without this the
+        # default loader walks every shard of the target checkpoint (about 300K
+        # tensors for about 3K used); with it, shards holding none are skipped.
+        return _remap_mtp_weight_name(name) is None
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         def remap_weight_names():
             for name, weight in weights:
