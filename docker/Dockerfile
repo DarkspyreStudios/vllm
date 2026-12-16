@@ -370,10 +370,14 @@ FROM rust-build-cache AS rust-build
 # Few crates recompile here, far from the open-file limit, and the job count
 # also caps the thin-LTO threads: lift the cap, as docker/Dockerfile.rocm does.
 ENV CARGO_BUILD_JOBS=default
+ARG VLLM_BUILD_VERSION
 
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/root/.cargo/git,sharing=locked \
     --mount=type=bind,source=.git,target=.git \
+    if [ -n "${VLLM_BUILD_VERSION}" ]; then \
+        export SETUPTOOLS_SCM_PRETEND_VERSION="${VLLM_BUILD_VERSION}"; \
+    fi && \
     SETUPTOOLS_SCM_PRETEND_METADATA="{dirty=false}" bash tools/build_rust.sh
 #################### RUST BUILD IMAGE ####################
 
@@ -633,8 +637,12 @@ RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     fi
 
 # Build the vLLM wheel
+ARG VLLM_BUILD_VERSION
 RUN --mount=type=cache,target=/opt/uv/cache,sharing=locked \
     --mount=type=bind,source=.git,target=.git \
+    if [ -n "${VLLM_BUILD_VERSION}" ]; then \
+        export SETUPTOOLS_SCM_PRETEND_VERSION="${VLLM_BUILD_VERSION}"; \
+    fi && \
     if [ "${vllm_target_device}" = "cuda" ]; then \
         export VLLM_USE_PRECOMPILED=1; \
         export VLLM_PRECOMPILED_WHEEL_LOCATION=$(ls /precompiled-wheels/*.whl); \

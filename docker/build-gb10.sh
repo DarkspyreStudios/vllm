@@ -16,6 +16,17 @@ case "$(uname -m)" in
 esac
 
 tag="${1:-darkspyre/vllm-gb10:$(git describe --tags --always)}"
+describe="$(git describe --tags --long --abbrev=10 --match 'v[0-9]*')"
+version="${describe%-*}"
+revision="${describe##*-}"
+distance="${version##*-}"
+version="${version%-*}"
+version="${version#v}"
+if [ "$distance" != 0 ]; then
+    version="${version}.dev${distance}"
+fi
+version="${version}+darkspyre.${revision#g}"
+echo "Building vLLM version $version"
 
 # GB10 reports compute capability 12.1. CUDA builds sm_120 code for the 12.x family, and it runs on GB10;
 # the DoctorX image of 2026-12-04 used the same list.
@@ -30,6 +41,7 @@ DOCKER_BUILDKIT=1 docker build \
   --file docker/Dockerfile \
   --build-arg BUILD_BASE_IMAGE="$builder" \
   --build-arg CUDA_VERSION=13.2.1 \
+  --build-arg VLLM_BUILD_VERSION="$version" \
   --build-arg torch_cuda_arch_list="$arch_list" \
   --build-arg max_jobs="$jobs" \
   --build-arg nvcc_threads=2 \
