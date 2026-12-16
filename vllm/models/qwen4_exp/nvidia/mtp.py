@@ -527,8 +527,11 @@ class Qwen4ExpMTP(
     def compute_logits(
         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
     ) -> torch.Tensor | None:
-        # Vllm#59740: a draft_token_map replaces the reduced vocabulary.
-        if self.draft_vocab.token_ids is not None:
+        # Vllm#59740: a draft_token_map replaces the reduced vocabulary,
+        # Up to draft_token_map_max_rows rows per step when that is set.
+        if self.draft_vocab.token_ids is not None and self._use_token_map(
+            hidden_states.shape[0]
+        ):
             return self.draft_vocab.compute_logits(self.lm_head, hidden_states)
         # A full-vocabulary draft head this drafter quantized itself
         # runs through the reduced-vocabulary path with k = the whole vocabulary.
@@ -619,6 +622,30 @@ class Qwen4ExpMTP(
             quantization,
         )
 
+    # --- the draft head per batch size
+    def _use_token_map(self, rows: int) -> bool:
+        """Whether a draft step of `rows` rows uses the draft_token_map head.
+
+        Above draft_token_map_max_rows the step falls through to the reduced
+        vocabulary head (QWEN4EXP_DRAFT_VOCAB rows, quantized by
+        draft_lm_head_quantization). `rows` is the padded batch inside a CUDA
+        graph, so each captured size takes one branch for good.
+        """
+        spec = getattr(self.vllm_config, "speculative_config", None)
+        limit = getattr(spec, "draft_token_map_max_rows", None)
+        use = limit is None or rows <= limit
+        seen = self.__dict__.setdefault("_token_map_rows_logged", set())
+        if limit is not None and rows not in seen:
+            seen.add(rows)
+            from vllm.logger import init_logger
+
+            init_logger(__name__).info(
+                "QWEN38 draft head for %d rows: %s",
+                rows,
+                "draft_token_map" if use else f"reduced vocabulary ({_draft_vocab_size()})",
+            )
+        return use
+
     # --- vllm#59740 draft_token_map on a block-FP8 shared head
     def draft_token_map_head(self):
         """The head vllm#59740's DraftVocab copies its rows from.
@@ -639,8 +666,11 @@ class Qwen4ExpMTP(
         if isinstance(head.quant_method, UnquantizedEmbeddingMethod):
             return head
         vocab = int(self.config.vocab_size)
+        # Keep the reduced head's cache (with draft_token_map_max_rows
+        # both heads serve); quantize_draft_rows left it without BF16 rows.
+        kept = getattr(self, "_draft_vocab_cache", None)
         _, _, lo, hi, w = self._draft_rows(vocab)
-        self._draft_vocab_cache = None  # do not keep a full BF16 copy resident
+        self._draft_vocab_cache = kept  # do not keep a full BF16 copy resident
         if w is None or lo != 0 or hi != vocab:
             raise ValueError(
                 "draft_token_map on a quantized shared lm_head needs tensor "
