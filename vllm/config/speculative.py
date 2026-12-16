@@ -571,6 +571,13 @@ class SpeculativeConfig:
     E4M3 scale per 16 weights. The dynamic rows' scorer is then stored in fp8.
     Only the acceptance length can change. Requires `draft_token_map`."""
 
+    draft_token_map_max_rows: int | None = Field(default=None, ge=1)
+    """Use the `draft_token_map` head only for draft
+    steps with at most this many rows (one per running request), and the
+    drafter's other head above it. Its dynamic rows cost time per row, so they
+    can pay with one request and not with six. None uses it at every batch size.
+    Requires `draft_token_map` and a drafter that keeps a second head."""
+
     # Ngram proposer configuration
     prompt_lookup_max: int | None = Field(default=None, ge=1)
     """Maximum size of ngram token window when using Ngram proposer. Defaults
@@ -2149,6 +2156,9 @@ class SpeculativeConfig:
                 "draft_token_map_dynamic_rows and draft_token_map_quantization "
                 "require draft_token_map."
             )
+
+        if self.draft_token_map is None and self.draft_token_map_max_rows is not None:
+            raise ValueError("draft_token_map_max_rows requires draft_token_map.")
 
         if self.draft_token_map is not None and self.method != "mtp":
             raise ValueError(
