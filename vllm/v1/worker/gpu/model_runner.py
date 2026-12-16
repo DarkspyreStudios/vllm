@@ -1523,6 +1523,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             num_draft_tokens_np = np.fromiter(
                 num_drafts_iter, dtype=np.int32, count=num_reqs
             )
+            confidence_stop = getattr(self.speculator, "confidence_stop", None)
+            if (
+                confidence_stop is not None
+                and not scheduler_output.has_structured_output_requests
+            ):
+                # Verify only the last round's drafts; the scheduler rolls back
+                # the trimmed placeholders like rejected tokens.
+                num_verifiable = np.minimum(
+                    num_draft_tokens_np,
+                    confidence_stop.num_verifiable_drafts(idx_mapping_np),
+                )
+                num_scheduled_tokens -= num_draft_tokens_np - num_verifiable
+                num_draft_tokens_np = num_verifiable
+                num_toks = int(num_scheduled_tokens.sum())
+                max_query_len = int(num_scheduled_tokens.max())
             if self.adaptive_verification is not None:
                 num_toks = self.adaptive_verification.get_num_tokens(
                     num_scheduled_tokens, num_draft_tokens_np, idx_mapping_np
@@ -1988,6 +2003,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         )
         if batch_req_state is not None:
             num_toks = batch_req_state.num_tokens
+            max_query_len = int(batch_req_state.num_scheduled_tokens.max())
             if not batch_req_state.decode_graph_eligible:
                 # A query-length bound alone would admit a short prefill.
                 max_query_len = None
