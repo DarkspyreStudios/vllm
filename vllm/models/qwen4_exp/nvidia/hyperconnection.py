@@ -26,6 +26,7 @@ import torch
 from torch import nn
 
 import vllm.envs as envs
+from vllm.logger import init_logger
 from vllm.model_executor.layers.linear import (
     MergedColumnParallelLinear,
     ReplicatedLinear,
@@ -56,6 +57,8 @@ from .ops.hc import (
     hc_up_gate_mix_triton,
     hc_up_gate_mix_triton_supported,
 )
+
+logger = init_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +261,8 @@ class GatedResidual(nn.Module):
             if self._use_hc_up_gate_mix_small_m and num_tokens <= 32:
                 from .ops.cute_dsl.hc_up_gate_mix_small_m import hc_up_gate_mix_small_m
 
+                if current_platform.is_device_capability(121):
+                    logger.info_once("Qwen4 SM121 small-row HC up-gate fusion selected")
                 return hc_up_gate_mix_small_m(lowrank, xn, w_up)
             if self._use_hc_up_gate_mix_triton and num_tokens > 32:
                 return hc_up_gate_mix_triton(lowrank, xn, w_up)
