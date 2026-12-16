@@ -33,6 +33,7 @@ from vllm import envs
 from vllm.config import VllmConfig, replace, set_current_vllm_config
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.kernels.triton.fused_pre_fc_norms import fused_pre_fc_norms_split
+from vllm.model_executor.layers.draft_vocab import DraftVocab
 from vllm.model_executor.layers.layernorm import GemmaRMSNorm
 from vllm.model_executor.layers.linear import ColumnParallelLinear
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
@@ -496,6 +497,7 @@ class Qwen4ExpMTP(
         self.lm_head: ParallelLMHead | None = None
 
         self.logits_processor = LogitsProcessor(config.vocab_size)
+        self.draft_vocab = DraftVocab(self.logits_processor, config.vocab_size)
         self.make_empty_intermediate_tensors = (
             self.model.make_empty_intermediate_tensors
         )
@@ -529,6 +531,9 @@ class Qwen4ExpMTP(
         assert self.lm_head is not None, (
             "lm_head must be shared from the target model before inference"
         )
+        # Vllm#59740: a draft_token_map replaces the reduced vocabulary.
+        if self.draft_vocab.token_ids is not None:
+            return self.draft_vocab.compute_logits(self.lm_head, hidden_states)
         # A full-vocabulary draft head this drafter quantized itself
         # runs through the reduced-vocabulary path with k = the whole vocabulary.
         k = getattr(self, "_draft_rows_k", None) or _draft_vocab_size()
@@ -617,6 +622,43 @@ class Qwen4ExpMTP(
             hi - lo,
             quantization,
         )
+
+    # --- vllm#59740 draft_token_map on a block-FP8 shared head
+    def draft_token_map_head(self):
+        """The head vllm#59740's DraftVocab copies its rows from.
+
+        The PR needs a plain unquantized head. With QWEN38_FP8_DENSE=...,lm_head
+        the shared head is block FP8, so return a temporary BF16 copy rebuilt
+        through the head's own FP8 apply (as `_draft_rows` does). DraftVocab
+        keeps only the rows it needs, quantized when draft_token_map_quantization
+        is set; the copy is dropped once loading returns. Tensor parallel size 1
+        only, as the PR's dynamic rows are.
+        """
+        from vllm.model_executor.layers.vocab_parallel_embedding import (
+            UnquantizedEmbeddingMethod,
+        )
+        from vllm.model_executor.utils import replace_parameter
+
+        head = self.lm_head
+        if isinstance(head.quant_method, UnquantizedEmbeddingMethod):
+            return head
+        vocab = int(self.config.vocab_size)
+        _, _, lo, hi, w = self._draft_rows(vocab)
+        self._draft_vocab_cache = None  # do not keep a full BF16 copy resident
+        if w is None or lo != 0 or hi != vocab:
+            raise ValueError(
+                "draft_token_map on a quantized shared lm_head needs tensor "
+                "parallel size 1."
+            )
+        rows = ParallelLMHead(
+            vocab,
+            int(self.config.hidden_size),
+            params_dtype=w.dtype,
+            prefix="mtp.draft_token_map_rows",
+            disable_tp=True,
+        )
+        replace_parameter(rows, "weight", w)
+        return rows
 
     def _reduced_vocab_logits(self, hidden_states: torch.Tensor, k: int) -> torch.Tensor:
         """Logits for token ids [0, k) only; every other id is -inf.
