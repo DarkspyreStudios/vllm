@@ -429,6 +429,26 @@ QWEN4_EXP_SM121_GEMM_PLANS: dict[tuple[int, int], dict[int, SkinnyGemmConfig]] =
 }
 
 
+def _qwen38_fill_row_gaps(plans: dict[tuple[int, int], dict[int, SkinnyGemmConfig]]) -> None:
+    # The plans cover 1, 2, 4, 8 and 16 rows, but a verify step at one request with k=4
+    # has 5 rows (and the k=3 schedule 12, 20 or 24 at 3, 5 or 6 requests), so those steps fell back to
+    # F.linear and cuBLAS's SM80 WMMA kernel. Fill every row count up to the largest planned one with the
+    # next larger plan's tuning at the exact row count. QWEN38_SKINNY_FILL=0 turns this off.
+    import dataclasses
+    import os
+
+    if os.environ.get("QWEN38_SKINNY_FILL", "1") == "0":
+        return
+    for plan in plans.values():
+        planned = sorted(plan)
+        for m in range(1, planned[-1] + 1):
+            if m not in plan:
+                plan[m] = dataclasses.replace(plan[next(p for p in planned if p > m)], num_rows=m)
+
+
+_qwen38_fill_row_gaps(QWEN4_EXP_SM121_GEMM_PLANS)
+
+
 QWEN4_EXP_GEMM_PLANS_BY_CAPABILITY: dict[
     tuple[int, int] | None, dict[tuple[int, int], dict[int, SkinnyGemmConfig]]
 ] = {
