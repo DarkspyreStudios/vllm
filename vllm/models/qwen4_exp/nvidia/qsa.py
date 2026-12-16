@@ -159,6 +159,13 @@ class Qwen4ExpQSAQKVIndexerLinear(MergedColumnParallelLinear):
         return super().load_weights(remap_shards())
 
 
+def _qwen38_fp8_dense_attn() -> bool:
+    import os
+
+    groups = {g.strip() for g in os.environ.get("QWEN38_FP8_DENSE", "").split(",")}
+    return "attn" in groups
+
+
 @dataclass
 class Qwen4ExpQSAFlashInferPrefillMetadata:
     """FlashInfer inputs for the prefill rows."""
@@ -945,6 +952,13 @@ class Qwen4ExpQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         self.fuse_indexer_projection = vllm_config.lora_config is None and (
             fused_quant_config is None
             or projection_method is type(self.indexer.index_qk_proj.quant_method)
+        )
+        # QWEN38_FP8_DENSE: the "attn" group casts
+        # self_attn.qkv_proj to block FP8 by prefix. The fused linear keeps
+        # that prefix and also carries the indexer Q/K rows, which must stay
+        # BF16, so the cast keeps the two projections separate.
+        self.fuse_indexer_projection = (
+            self.fuse_indexer_projection and not _qwen38_fp8_dense_attn()
         )
         if self.fuse_indexer_projection:
             self.index_qk_size = self.indexer.index_qk_proj.output_size

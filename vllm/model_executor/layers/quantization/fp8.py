@@ -183,6 +183,17 @@ class Fp8Config(QuantizationConfig):
     def get_quant_method(
         self, layer: torch.nn.Module, prefix: str
     ) -> "QuantizeMethodBase | None":
+        # QWEN38_FP8_DENSE also casts the BF16 linears and lm_head that a block
+        # FP8 checkpoint leaves unconverted (Qwen4's FP8 release); see modelopt.py.
+        from vllm.model_executor.layers.quantization.modelopt import (
+            _qwen38_fp8_dense_method,
+        )
+        from vllm.model_executor.layers.vocab_parallel_embedding import (
+            ParallelLMHead,
+        )
+
+        if isinstance(layer, ParallelLMHead):
+            return _qwen38_fp8_dense_method(layer, prefix)
         if isinstance(layer, LinearBase):
             if is_layer_skipped(
                 prefix=prefix,
@@ -190,7 +201,10 @@ class Fp8Config(QuantizationConfig):
                 fused_mapping=self.packed_modules_mapping,
                 match_mode=self.ignored_layers_match_mode,
             ):
-                return UnquantizedLinearMethod()
+                return (
+                    _qwen38_fp8_dense_method(layer, prefix)
+                    or UnquantizedLinearMethod()
+                )
             return Fp8LinearMethod(self)
         elif isinstance(layer, RoutedExperts):
             if is_layer_skipped(
