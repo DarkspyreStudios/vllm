@@ -31,6 +31,7 @@ ALLOC_CONF_ENV_VARS = (
 )
 
 EXPANDABLE_SEGMENTS = "expandable_segments"
+MAX_SPLIT_SIZE_MB = "max_split_size_mb"
 
 
 def alloc_conf_from_env(
@@ -129,6 +130,28 @@ def non_expandable_allocations() -> Generator[None, None, None]:
         yield
         return
     set_alloc_conf(with_conf_flag(conf, EXPANDABLE_SEGMENTS, False))
+    try:
+        yield
+    finally:
+        set_alloc_conf(conf)
+
+
+@contextmanager
+def unlimited_split_allocations() -> Generator[None, None, None]:
+    """Run the body without `max_split_size_mb`, then restore the config.
+
+    With a split limit every allocation above it is oversize, and the allocator
+    reuses a cached block for one only if the block is at most 20 MiB larger.
+    Activations that recur at a few fixed sizes then miss the merged free
+    blocks and map new memory each time.
+    """
+    conf = current_alloc_conf()
+    fields = [f for f in (f.strip() for f in conf.split(",")) if f]
+    kept = [f for f in fields if f.partition(":")[0].strip() != MAX_SPLIT_SIZE_MB]
+    if len(kept) == len(fields):
+        yield
+        return
+    set_alloc_conf(",".join(kept))
     try:
         yield
     finally:

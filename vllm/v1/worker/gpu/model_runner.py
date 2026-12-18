@@ -42,6 +42,7 @@ from vllm.compilation.wrapper import (
 )
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.config.compilation import CompilationMode, CUDAGraphMode
+from vllm.device_allocator.alloc_conf import unlimited_split_allocations
 from vllm.distributed.aux_output_connector.worker import (
     AuxOutputWorkerConnector,
     get_aux_output_connector,
@@ -1177,9 +1178,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     self.vllm_config, self.mm_registry, enable_cache=False
                 )
                 dummy_mm_inputs = mm_budget.get_dummy_encoder_profile_inputs()
-                self.model_state.encoder_runner.profile_encoder_cache(
-                    dummy_mm_inputs, mm_budget
-                )
+                # The worker runs this pass under its split limit, which keeps
+                # MoE workspaces releasable. Encoder activations are hundreds
+                # of MiB each, so under that limit they cannot reuse freed
+                # blocks; lift it for the encoder pass only.
+                with unlimited_split_allocations():
+                    self.model_state.encoder_runner.profile_encoder_cache(
+                        dummy_mm_inputs, mm_budget
+                    )
 
         hidden_states, sample_hidden_states = self._dummy_run(
             self.max_num_tokens,
