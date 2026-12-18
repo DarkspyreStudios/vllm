@@ -363,8 +363,7 @@ class CacheConfig:
     mamba_block_size is a multiple of replayssm_buffer_len, but this is not
     required."""
     use_kda_recoverssm: bool = field(default=False, init=False)
-    """Whether the model uses RecoverSSM speculative decode: Kimi-K3 KDA, and
-    Qwen4Exp GDN and PLE when QWEN4EXP_RECOVERSSM=1."""
+    """Whether Kimi-K3 KDA uses RecoverSSM speculative decode."""
 
     # Will be set after profiling.
     num_gpu_blocks: int | None = field(default=None, init=False)
