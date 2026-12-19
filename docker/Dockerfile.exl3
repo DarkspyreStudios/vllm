@@ -1,0 +1,31 @@
+# Adds DeepSeek-V4.1 EXL3 serving to a GB10 vLLM image from docker/build-gb10.sh: exllamav3 v1.6.0 (MIT, turboderp-org),
+# compiled here for sm_121 against the image's own torch and nvcc, and the plugins/exl3_moe vLLM plugin. Both install
+# with --no-deps, so pip never touches the image's torch, NCCL or vLLM. The plugin's own CUDA kernels compile on first
+# use (plugins/exl3_moe/vllm_exl3_moe/jit.py) with the image's nvcc, into TORCH_EXTENSIONS_DIR.
+# Build with docker/build-gb10-exl3.sh; the build context is the repository root.
+ARG BASE
+FROM ${BASE}
+
+ARG EXLLAMAV3_REF=151539c77abc7ab7425d30da7a4e8e3c5c154e7b
+ARG max_jobs=8
+
+RUN command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git \
+        && rm -rf /var/lib/apt/lists/*)
+RUN git clone --quiet https://github.com/turboderp-org/exllamav3 /tmp/exllamav3 \
+    && git -C /tmp/exllamav3 checkout --quiet "${EXLLAMAV3_REF}" \
+    && test "$(git -C /tmp/exllamav3 rev-parse HEAD)" = "${EXLLAMAV3_REF}" \
+    && cd /tmp/exllamav3 \
+    && TORCH_CUDA_ARCH_LIST="12.1" MAX_JOBS="${max_jobs}" \
+        python3 -m pip wheel --no-build-isolation --no-deps -w /tmp/wheels . \
+    && python3 -m pip install --no-deps /tmp/wheels/exllamav3-*.whl \
+    && rm -rf /tmp/exllamav3 /tmp/wheels
+# exllamav3's Python package imports these at module load; the image may lack some of them.
+RUN missing=$(python3 -c "import importlib.util as u; print(' '.join(m for m in ('marisa_trie', 'llguidance', 'pydantic', 'rich', 'yaml') if u.find_spec(m) is None))") \
+    && if [ -n "$missing" ]; then python3 -m pip install $(echo $missing | sed 's/yaml/pyyaml/; s/marisa_trie/marisa-trie/'); fi \
+    && python3 -c "import torch, exllamav3_ext; from exllamav3.modules.quant.exl3 import LinearEXL3; print('exllamav3', exllamav3_ext.__file__)"
+
+COPY plugins/exl3_moe /tmp/exl3_moe
+RUN python3 -m pip install --no-deps /tmp/exl3_moe && rm -rf /tmp/exl3_moe \
+    && python3 -c "import importlib.metadata as m; eps = [e.name for e in m.entry_points(group='vllm.general_plugins')]; assert 'exl3_moe' in eps, eps; print('plugin entry point ok', eps)"
+
+LABEL org.opencontainers.image.description="GB10 vLLM + exllamav3 ${EXLLAMAV3_REF} (sm_121) + vllm_exl3_moe"

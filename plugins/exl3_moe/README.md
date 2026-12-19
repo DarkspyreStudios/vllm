@@ -83,6 +83,12 @@ Everything else is the official `deepseek-ai/DeepSeek-V4.1-Flash @ 2cba9e42` ten
 
 ## Install into the runtime image
 
+In this repository, `docker/build-gb10-exl3.sh` does all of the steps below on an arm64 host: it builds the GB10 vLLM
+image with `docker/build-gb10.sh`, then `docker/Dockerfile.exl3` on top of it, which compiles exllamav3 at
+`151539c7` for sm_121 inside that image and installs it and this plugin with `--no-deps`. Unlike the note below, the
+plugin's `dense.py` imports `exllamav3.modules.quant.exl3.LinearEXL3`, so the image carries exllamav3's Python package
+too.
+
 Build order (one build at a time on a Spark, after the vLLM wheel):
 
 ```bash
