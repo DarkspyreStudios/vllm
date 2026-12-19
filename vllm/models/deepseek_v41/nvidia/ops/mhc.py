@@ -533,6 +533,26 @@ def _mhc_shifted_post_pre_boundary():
     return mhc_shifted_post_pre_boundary
 
 
+def _exl3_post_collapse(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    pre_mix: torch.Tensor | None,
+    norm_weight: torch.Tensor | None,
+):
+    """vllm_exl3_moe's one-launch mHC post + carried-pre collapse + RMSNorm, or
+    None (plugin absent, switched off with VLLM_DSV41_MHC_FUSED_POST, or an
+    unsupported shape)."""
+    if pre_mix is None or norm_weight is None:
+        return None
+    try:
+        from vllm_exl3_moe import mhc as exl3_mhc
+    except ImportError:
+        return None
+    if not exl3_mhc.ENABLED or not exl3_mhc.supported(x, residual):
+        return None
+    return exl3_mhc.post_collapse
+
+
 def mhc_shifted_post_pre(
     x: torch.Tensor | MoEOutput,
     residual: torch.Tensor,
@@ -689,7 +709,24 @@ def mhc_shifted_post_pre(
     if stream is not None:
         if layer_input is None:
             assert isinstance(x, torch.Tensor)
-            residual = mhc_post_tilelang(x, residual, post_layer_mix, comb_res_mix)
+            fused = _exl3_post_collapse(x, residual, pre_mix, norm_weight)
+            if fused is not None:
+                # The post, this sublayer's input collapse and RMSNorm in one
+                # launch (vllm_exl3_moe.mhc); the mix statistics below still run
+                # on the side stream.
+                residual, layer_input = fused(
+                    x,
+                    residual,
+                    comb_res_mix,
+                    post_layer_mix,
+                    pre_mix,
+                    norm_weight,
+                    norm_eps,
+                )
+            else:
+                residual = mhc_post_tilelang(
+                    x, residual, post_layer_mix, comb_res_mix
+                )
         aux = (
             residual.mean(dim=1)
             if capture_aux

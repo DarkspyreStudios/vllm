@@ -245,6 +245,7 @@ if TYPE_CHECKING:
     VLLM_SHORT_CTX_BOUNDS: str = ""
     VLLM_SHORT_CTX_MARGIN: int = 16
     VLLM_DSV41_FLAT_VERIFY: bool = False
+    VLLM_DSV41_MHC_FUSED_POST: bool = False
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1879,6 +1880,12 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # DeepSeek V4.1 on FlashInfer sparse MLA: run short queries filed under
     # prefill (at most 8 tokens a request) as one-row decodes.
     "VLLM_DSV41_FLAT_VERIFY": lambda: os.getenv("VLLM_DSV41_FLAT_VERIFY", "0") == "1",
+    # Read by the vllm_exl3_moe plugin: run V4.1's overlapped mHC post and the
+    # next sublayer's input collapse as one launch. Registered so
+    # validate_environ accepts it.
+    "VLLM_DSV41_MHC_FUSED_POST": lambda: (
+        os.getenv("VLLM_DSV41_MHC_FUSED_POST", "0") == "1"
+    ),
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
