@@ -532,6 +532,16 @@ class DeepseekV4MoE(nn.Module):
         self, hidden_states: torch.Tensor, input_ids: torch.Tensor | None = None
     ) -> torch.Tensor:
         org_shape = hidden_states.shape
+        # An out-of-tree quant method may run the whole MoE phase of a decode
+        # step itself (router, top-k, routed and shared experts, TP reduce),
+        # e.g. vllm_exl3_moe's one-launch exl3_smoe path; None keeps the runner.
+        fused = getattr(
+            self.experts.routed_experts.quant_method, "fused_moe_forward", None
+        )
+        if fused is not None:
+            out = fused(self, hidden_states, input_ids)
+            if out is not None:
+                return out.view(org_shape)
         final_hidden_states = self.experts(
             hidden_states=hidden_states,
             router_logits=hidden_states,
