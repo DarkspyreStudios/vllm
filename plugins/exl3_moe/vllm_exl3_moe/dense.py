@@ -69,6 +69,38 @@ def _mrow_grouped() -> bool:
     import os
     return os.environ.get("EXL3_MROW_GROUPED", "0") == "1"
 
+
+# VLLM_DSV41_ABLIT=<overlay.safetensors>: a refusal-cone abliteration of the backbone's wo_b and shared-expert down
+# projections, W'' = (I - Q^T Q) W diag(s) (spark-lang tools/abliterate/orthogonalize.py, norm-preserving, alpha 1).
+# The overlay holds, per abliterated checkpoint linear, <name>.ablit_col_scale s [in] and <name>.ablit_cone Q [k, out],
+# both fp32. s folds into suh at load (y = H(H(x * suh) W) * svh, so W diag(s) is suh * s); the cone is removed from
+# the output in apply(). Row-parallel: each rank's partial output loses its own cone component, and the sum of those
+# is the full output's (linear). The drafter's linears are left as they are.
+_ABLIT_MODULES = ("attn.wo_b", "ffn.shared_experts.down_proj")
+_ablit_tensors: dict[str, torch.Tensor] | None = None
+
+
+def _ablit(layer_idx: int, module: str) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """(col_scale [in], cone [k, out]) fp32 CPU tensors of this backbone linear from VLLM_DSV41_ABLIT, else None."""
+    import os
+    global _ablit_tensors
+    path = os.environ.get("VLLM_DSV41_ABLIT", "")
+    if not path or module not in _ABLIT_MODULES or layer_idx < 0:
+        return None
+    if _ablit_tensors is None:
+        from safetensors.torch import load_file
+        _ablit_tensors = load_file(path)
+        logger.info("VLLM_DSV41_ABLIT: %s (%d tensors)", path, len(_ablit_tensors))
+    name = f"layers.{layer_idx}.{CKPT_NAME[module]}"
+    s = _ablit_tensors.get(name + ".ablit_col_scale")
+    return None if s is None else (s, _ablit_tensors[name + ".ablit_cone"])
+
+
+def _remove_cone(y: torch.Tensor, cone: torch.Tensor) -> torch.Tensor:
+    """y - (y Q^T) Q in fp32, back in y's dtype."""
+    yf = y.float()
+    return (yf - (yf @ cone.t()) @ cone).to(y.dtype)
+
 HAD = 128
 DENSE_RE = re.compile(
     r"(?:^|\.)layers\.(\d+)\.(attn\.fused_wqa_wkv|attn\.wq_b|attn\.wo_a|attn\.wo_b|ffn\.shared_experts\.gate_up_proj"
@@ -171,6 +203,7 @@ class Exl3DenseLinearMethod(LinearMethodBase):
         self.layer_idx = layer_idx
         self.prefetch = prefetch          # backbone modules join l2pf's per-layer chain; the drafter's do not, or with
         self.drafter = prefetch == "drafter"  # "drafter" (EXL3_L2PF_DRAFTER) join the draft layers' own chain
+        self.ablit = _ablit(layer_idx, module) if prefetch is True else None   # backbone linears only
 
     # ----------------------------------------------------------------------------------------------- weights
     def create_weights(self, layer: torch.nn.Module, input_size_per_partition: int, output_partition_sizes: list[int],
@@ -282,6 +315,7 @@ class Exl3DenseLinearMethod(LinearMethodBase):
 
     def _loader(self, name: str, cut: Cut, local: bool, k: int, full_shape: tuple[int, int], stacked: bool = False):
         module = self.module
+        col_scale = self.ablit[0] if self.ablit is not None and name == "suh" else None
 
         def load(param: Parameter, w: torch.Tensor, shard_id=None, *args, **kwargs):
             if not local:
@@ -299,6 +333,10 @@ class Exl3DenseLinearMethod(LinearMethodBase):
                 want = full_shape[0] if name == "suh" else full_shape[1]
                 if w.dtype != torch.float16 or tuple(w.shape) != (want,):
                     raise ValueError(f"EXL3 dense {module}.{name}: got {tuple(w.shape)} {w.dtype}, want ({want},) fp16")
+                if col_scale is not None:
+                    if tuple(col_scale.shape) != (want,):
+                        raise ValueError(f"VLLM_DSV41_ABLIT {module}: col_scale {tuple(col_scale.shape)}, want ({want},)")
+                    w = (w.float() * col_scale).to(torch.float16)
                 src = cut.suh(w) if name == "suh" else cut.svh(w)
             elif name == "mul1":
                 src = w.reshape(-1)[:1].to(torch.int32)
@@ -368,6 +406,12 @@ class Exl3DenseLinearMethod(LinearMethodBase):
                 l2pf.register(self.layer_idx, self.module, layer._mrow.trellis if layer._mrow is not None else [], self.drafter)
             return
         in_f, out_f = layer.exl3_shape
+        if self.ablit is not None:
+            cone = self.ablit[1]
+            if layer.exl3_n != 1 or cone.shape[1] != out_f:
+                raise ValueError(f"VLLM_DSV41_ABLIT {self.module}: cone {tuple(cone.shape)} for a {layer.exl3_n} x "
+                                 f"{in_f} -> {out_f} linear")
+            layer._ablit_cone = cone.to(device=layer.trellis.device, dtype=torch.float32).contiguous()
         if layer.exl3_n == 1:
             layer._exl3 = [lin(layer.trellis, layer.suh, layer.svh, layer.mul1, in_f, out_f)]
             layer._mrow = self._mrow_group([(layer.trellis, layer.suh, layer.svh, 0, 0)])
@@ -405,6 +449,9 @@ class Exl3DenseLinearMethod(LinearMethodBase):
                 x2 = x2.clone()
             y = torch.empty((rows, sum(m.out_features for m in layer._exl3)), dtype=torch.bfloat16, device=x.device)
             y = mrow(x2, y).reshape(*x.shape[:-1], -1)
+            cone = getattr(layer, "_ablit_cone", None)
+            if cone is not None:
+                y = _remove_cone(y, cone)
             if self.prefetch and self.module in _L2PF_AFTER:
                 l2pf.point(_L2PF_AFTER[self.module], self.layer_idx, rows)
             return y if bias is None else y + bias
@@ -420,5 +467,8 @@ class Exl3DenseLinearMethod(LinearMethodBase):
         y = outs[0] if len(outs) == 1 else torch.cat(outs, -1)
         if sc is not None:
             y = y * sc
+        cone = getattr(layer, "_ablit_cone", None)
+        if cone is not None:
+            y = y - (y @ cone.t()) @ cone
         y = y.to(x.dtype).reshape(*x.shape[:-1], -1)
         return y if bias is None else y + bias
