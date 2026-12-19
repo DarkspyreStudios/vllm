@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 
 import torch
 
+import vllm.envs as envs
 from vllm.config import VllmConfig
 from vllm.distributed import get_tp_group
 from vllm.logger import init_logger
@@ -53,8 +54,14 @@ def supports_mhc_overlap(vllm_config: VllmConfig) -> bool:
     config = vllm_config.model_config.hf_config
     # DeepGEMM's prenorm kernel requires K % 64 == 0, N % 8 == 0, and N <= 32.
     mix_size = config.hc_mult * (config.hc_mult + 2)
+    # VLLM_DSV41_MHC_OVERLAP=1 also admits family-120 Blackwell (GB10): DeepGEMM's tf32 prenorm GEMM has an sm120
+    # build and the split pre-norm epilogue is the TileLang kernel the default path already runs there.
+    family = current_platform.is_device_capability_family(100) or (
+        envs.VLLM_DSV41_MHC_OVERLAP
+        and current_platform.is_device_capability_family(120)
+    )
     return (
-        current_platform.is_device_capability_family(100)
+        family
         and is_deep_gemm_supported()
         and config.hidden_size % 64 == 0
         and 0 < mix_size <= 32
