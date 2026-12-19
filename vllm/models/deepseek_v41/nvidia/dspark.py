@@ -542,6 +542,20 @@ class DSparkDeepseekV4ForCausalLM(nn.Module, DeepseekV4MixtureOfExperts):
             return None
         return head.weight
 
+    def apply_markov_bias_gathered(
+        self,
+        markov_embed: torch.Tensor,
+        logits: torch.Tensor,
+        values: torch.Tensor,
+        index: torch.Tensor,
+    ) -> torch.Tensor:
+        # dspark_draft_topk: the Markov bias for the top-k base-logit candidates
+        # only, a few gathered rows of the replicated vocab x rank projection per
+        # draft position instead of the whole of it.
+        return self.model.markov_head.apply_bias_gathered(
+            markov_embed, logits, values, index
+        )
+
     def compute_confidence(
         self, head_hidden: torch.Tensor, markov_embed: torch.Tensor
     ) -> torch.Tensor:
