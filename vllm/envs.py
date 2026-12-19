@@ -661,7 +661,6 @@ removed_environment_variables: dict[str, str] = {
 # listed so validate_environ accepts them. A new VLLM_* variable the plugin reads
 # is added here.
 _EXL3_MOE_PLUGIN_ENV_VARS = (
-    "VLLM_DSV41_ABLIT",
     "VLLM_DSV41_HC_BF16",
     "VLLM_DSV41_MHC_FUSED_POST",
     "VLLM_DSV41_WOA_QDQ",

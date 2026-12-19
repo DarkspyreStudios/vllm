@@ -74,13 +74,16 @@ class Exl3Settings:
     #   "engram": {"wkv": 4}: V4.1's Engram projections (layers.<1|14>.engram.wkv, FP8 6144 -> 25600 column-parallel) on
     #   EXL3 at that K, from the variant's layers.<i>.engram.wkv.* tensors (scripts/quantize/p4_engram.py); row-parallel
     #   under patch 0028's VLLM_ENGRAM_WKV_ROWPAR=1, cut by input rows from the same full tensors
+    ablit_file: str | None = None                   # relative to the model dir: a refusal-cone abliteration overlay
+    #   for the backbone's EXL3 wo_b and shared-expert down_proj (dense.py, _ablit); tools/make_ablit_model_dir.py
+    #   writes it with the overlay into a copy of the pack
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Exl3Settings":
         s = cls(raw=dict(d))
         for k in ("plan_file", "plan", "decode_kernel", "coop_max_tokens", "fused_rows", "tp_layout",
-                  "exllamav3_version", "head", "head_k", "drafter_head_k", "dense"):
+                  "exllamav3_version", "head", "head_k", "drafter_head_k", "dense", "ablit_file"):
             if k in d:
                 setattr(s, k, d[k])
         # runtime overrides for A/B sweeps (must be identical on every rank)
@@ -134,8 +137,9 @@ class Exl3Settings:
 
 
 
-def _resolve_plan_file(name: str) -> str:
-    """plan_file relative to the model directory, or fetched from the HF repo the model came from.
+def _resolve_model_file(name: str) -> str:
+    """A file the exl3_moe block names (plan_file, ablit_file) relative to the model directory, or fetched from the HF
+    repo the model came from.
     Not tested: the HF-hub branch (local snapshot dirs are the tested case)."""
     if os.path.isabs(name):
         return name
@@ -211,7 +215,7 @@ class DeepseekV41Exl3Config(DeepseekV4FP8Config):
             if s.plan is not None:
                 self._exl3_plan = Exl3MoEPlan.from_dict(s.plan)
             elif s.plan_file:
-                path = _resolve_plan_file(s.plan_file)
+                path = _resolve_model_file(s.plan_file)
                 with open(path) as f:
                     self._exl3_plan = Exl3MoEPlan.from_dict(json.load(f))
                 logger.info("EXL3 MoE plan %s: %d layers, %.3f bpw, groups %s", path,
@@ -230,7 +234,9 @@ class DeepseekV41Exl3Config(DeepseekV4FP8Config):
             if dm is not None and (n_backbone is None or dm[0] < n_backbone):
                 k = self.exl3_settings.dense_k(dm[1], dm[0])
                 if k:
-                    return Exl3DenseLinearMethod(dm[1], k, layer_idx=dm[0])
+                    ablit = self.exl3_settings.ablit_file
+                    return Exl3DenseLinearMethod(dm[1], k, layer_idx=dm[0],
+                                                 ablit_file=_resolve_model_file(ablit) if ablit else None)
             elif dm is not None and dm[1] != "attn.wo_a":     # DSpark drafter layers (index >= num_hidden_layers)
                 k = self.exl3_settings.drafter_k(dm[1])
                 if k:
