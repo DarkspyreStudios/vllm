@@ -2638,6 +2638,8 @@ def compile_factors() -> dict[str, object]:
         "VLLM_RPC_BASE_PATH",
         "VLLM_USE_MODELSCOPE",
         "VLLM_RINGBUFFER_WARNING_INTERVAL",
+        # How long a remote MessageQueue reader polls; host-side only.
+        "VLLM_MQ_REMOTE_SPIN_MS",
         "VLLM_DEBUG_DUMP_PATH",
         # Expert-load dump directory; the counting runs in eager or CUDA graph
         # regions only (DeepSeek-V4.1 on ROCm is not torch.compiled).
