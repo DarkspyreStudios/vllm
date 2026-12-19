@@ -238,6 +238,7 @@ if TYPE_CHECKING:
     VLLM_ENGRAM_DISK_SPIN_MS: int = 0
     VLLM_ENGRAM_DISK_KEEPALIVE_US: int = 2000
     VLLM_ENGRAM_WKV_ROWPAR: bool = False
+    VLLM_SM12X_BMM_STREAMS: bool = False
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1851,6 +1852,9 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # DeepSeek V4.1 at TP > 1: run Engram's wkv row-parallel over the hash heads
     # (one all-reduce instead of two all-gathers). Must match on every rank.
     "VLLM_ENGRAM_WKV_ROWPAR": lambda: os.getenv("VLLM_ENGRAM_WKV_ROWPAR", "0") == "1",
+    # SM12x: run sm12x_marlin_bmm's group GEMMs on side streams at decode sizes
+    # (at most 16 tokens). Bit-identical to the loop.
+    "VLLM_SM12X_BMM_STREAMS": lambda: os.getenv("VLLM_SM12X_BMM_STREAMS", "0") == "1",
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
