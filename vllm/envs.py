@@ -239,6 +239,8 @@ if TYPE_CHECKING:
     VLLM_ENGRAM_DISK_KEEPALIVE_US: int = 2000
     VLLM_ENGRAM_WKV_ROWPAR: bool = False
     VLLM_SM12X_BMM_STREAMS: bool = False
+    VLLM_DSV41_SWA_BATCH: bool = False
+    VLLM_DSV41_SWA_BATCH_FILE: str | None = None
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1855,6 +1857,12 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # SM12x: run sm12x_marlin_bmm's group GEMMs on side streams at decode sizes
     # (at most 16 tokens). Bit-identical to the loop.
     "VLLM_SM12X_BMM_STREAMS": lambda: os.getenv("VLLM_SM12X_BMM_STREAMS", "0") == "1",
+    # DeepSeek V4.1: run a pure-decode step's SWA metadata builds of every KV
+    # cache group as one launch per batch of groups. Bit-identical.
+    "VLLM_DSV41_SWA_BATCH": lambda: os.getenv("VLLM_DSV41_SWA_BATCH", "0") == "1",
+    # A file whose "1" or "0" switches VLLM_DSV41_SWA_BATCH while serving, for
+    # an A/B in one boot.
+    "VLLM_DSV41_SWA_BATCH_FILE": lambda: os.getenv("VLLM_DSV41_SWA_BATCH_FILE") or None,
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
@@ -2671,6 +2679,9 @@ def compile_factors() -> dict[str, object]:
         # How the Engram disk reader waits and keeps the drive awake; host-side only.
         "VLLM_ENGRAM_DISK_SPIN_MS",
         "VLLM_ENGRAM_DISK_KEEPALIVE_US",
+        # Eager metadata builds outside any compiled graph.
+        "VLLM_DSV41_SWA_BATCH",
+        "VLLM_DSV41_SWA_BATCH_FILE",
         "VLLM_DEBUG_DUMP_PATH",
         # Expert-load dump directory; the counting runs in eager or CUDA graph
         # regions only (DeepSeek-V4.1 on ROCm is not torch.compiled).
