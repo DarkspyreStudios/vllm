@@ -28,6 +28,9 @@ _NGRAM_LAYER_FIELDS = {
 }
 # Fields of models whose tables an Engram pool can split (`peer_group_size`).
 _PEER_GROUP_FIELDS = {"engram_layer_ids", "ple_layer_ids"}
+# Models whose disk_offload reads rows from the checkpoint at lookup time with the
+# engram_disk reader, which needs private pinned host staging.
+_DISK_READER_ARCHITECTURES = {"DeepseekV41ForCausalLM"}
 
 
 def model_has_engram_layers(model_config: "ModelConfig | None") -> bool:
@@ -49,9 +52,15 @@ class EngramConfig:
     Grace host memory when enabled and HBM when disabled."""
 
     disk_offload: bool = False
-    """Keep Qwen4Exp PLE tables in the checkpoint files and read each step's
-    rows on the host instead of allocating the table. Takes precedence over
-    cpu_offload."""
+    """Keep the n-gram tables in the checkpoint files and read each step's rows
+    instead of allocating the tables. Qwen4Exp reads its PLE rows on the host,
+    and this takes precedence over cpu_offload. DeepSeek V4.1 reads Engram rows
+    from the safetensors shards into pinned staging the lookup kernel reads
+    through UVA, for unified-memory systems such as DGX Spark (GB10), where the
+    tables (about 100 GB per rank at TP=2 for DeepSeek-V4.1-Flash) cannot fit
+    beside the model; it requires cpu_offload without dp_shared_memory,
+    use_thp, embedding_across_dp or a peer group, and a local model directory
+    (or an HF id already in the local cache)."""
 
     embedding_across_dp: bool = False
     """Shard embeddings across TP and all DP ranks when enabled.
@@ -112,6 +121,14 @@ class EngramConfig:
     with `peer_group_size`: the same path for every engine, reachable by all of
     them and fresh per launch (e.g. under a per-job directory)."""
 
+    disk_threads: int = 32
+    """Reader threads per Engram layer for DeepSeek V4.1 disk_offload."""
+
+    disk_cache_rows: int = 0
+    """Rows per Engram layer kept in a host hot-row cache for DeepSeek V4.1
+    disk_offload (0 disables the cache; each row costs dim + dim / block_size
+    bytes)."""
+
     @model_validator(mode="after")
     def _validate_shared_memory(self) -> Self:
         if self.dp_shared_memory and not self.cpu_offload:
@@ -141,6 +158,8 @@ class EngramConfig:
             raise ValueError(
                 "peer_group_size does not support dp_shared_memory or use_thp"
             )
+        if self.disk_threads < 1 or self.disk_cache_rows < 0:
+            raise ValueError("disk_threads must be >= 1 and disk_cache_rows >= 0")
         return self
 
     def verify_model_config(self, model_config: "ModelConfig | None") -> None:
@@ -166,11 +185,29 @@ class EngramConfig:
         if self.disk_offload:
             from vllm.platforms import current_platform
 
-            if field != "ple_layer_ids" or not (
+            if model_config.architecture in _DISK_READER_ARCHITECTURES:
+                # DeepSeek V4.1 stages each lookup's rows in pinned host memory
+                # the lookup kernel reads through UVA.
+                if not current_platform.is_cuda():
+                    raise ValueError("DeepSeek V4.1 disk_offload requires CUDA")
+                if (
+                    not self.cpu_offload
+                    or self.dp_shared_memory
+                    or self.use_thp
+                    or self.embedding_across_dp
+                    or self.peer_group_size
+                ):
+                    raise ValueError(
+                        "DeepSeek V4.1 disk_offload requires cpu_offload=True, "
+                        "dp_shared_memory=False, use_thp=False, "
+                        "embedding_across_dp=False and no peer_group_size"
+                    )
+            elif field != "ple_layer_ids" or not (
                 current_platform.is_cuda() or current_platform.is_xpu()
             ):
                 raise ValueError(
-                    "disk_offload requires a Qwen4Exp model on CUDA or XPU"
+                    "disk_offload requires a Qwen4Exp model on CUDA or XPU, "
+                    "or DeepSeek V4.1 on CUDA"
                 )
         if self.peer_group_size and field not in _PEER_GROUP_FIELDS:
             raise ValueError(
@@ -198,6 +235,11 @@ class EngramConfig:
                 self.cpu_offload
                 and not self.use_thp
                 and not self.peer_group_size
+                and not (
+                    self.disk_offload
+                    and model_config is not None
+                    and model_config.architecture in _DISK_READER_ARCHITECTURES
+                )
                 and parallel_config.data_parallel_size > 1
                 and not parallel_config.enable_elastic_ep
                 and (
