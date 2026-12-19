@@ -241,6 +241,9 @@ class DeepseekSparseSWAMetadata:
     max_decode_query_len: int = 1
     flashinfer_decode_topk_lens: torch.Tensor | None = None
     flashinfer_decode_seq_lens: torch.Tensor | None = None
+    # VLLM_DSV41_FLAT_VERIFY: each token's own causal length, for running a short
+    # query's tokens as one-row decodes (FlashInfer builder only).
+    flashinfer_flat_seq_lens: torch.Tensor | None = None
 
     # Pre-computed prefill metadata shared across all DeepseekV4 attention layers.
     prefill_seq_lens: torch.Tensor | None = None

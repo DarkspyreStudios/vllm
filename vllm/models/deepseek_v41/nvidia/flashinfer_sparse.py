@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 import torch
 
+import vllm.envs as envs
 from vllm.config import VllmConfig
 from vllm.config.cache import CacheDType
 from vllm.forward_context import get_forward_context
@@ -45,6 +46,11 @@ from vllm.v1.kv_cache_interface import KVCacheSpec
 
 if TYPE_CHECKING:
     from vllm.v1.attention.backends.mla.sparse_swa import DeepseekSparseSWAMetadata
+
+# VLLM_DSV41_FLAT_VERIFY=1: short queries (up to this many tokens a request) that
+# the SWA metadata files under prefill go to the one-row decode kernel as one
+# query each, with that token's own causal length.
+_FLAT_MAX_Q = 8
 
 
 class DeepseekV4FlashInferMLASparseBackend(DeepseekV4SparseMLABackend):
@@ -168,6 +174,10 @@ class DeepseekSparseSWAFlashInferMetadataBuilder(DeepseekV41SparseSWAMetadataBui
             self._max_tokens, dtype=torch.int32, device=self.device
         )
         self._decode_seq_lens = torch.empty_like(self._decode_topk_lens)
+        self._flat_seq_lens = torch.empty_like(self._decode_topk_lens)
+        self._token_offsets = torch.arange(
+            1, self._max_tokens + 1, dtype=torch.int32, device=self.device
+        )
 
     def build(
         self,
@@ -181,6 +191,26 @@ class DeepseekSparseSWAFlashInferMetadataBuilder(DeepseekV41SparseSWAMetadataBui
         )
         if not common_attn_metadata.causal and metadata.num_decode_tokens > 0:
             self._fill_noncausal_decode_lens(metadata)
+        n_all = metadata.num_decode_tokens + metadata.num_prefill_tokens
+        if (
+            envs.VLLM_DSV41_FLAT_VERIFY
+            and common_attn_metadata.causal
+            and n_all > 0
+            and 1 < common_attn_metadata.max_query_len <= _FLAT_MAX_Q
+        ):
+            # Each token of a short query as its own one-row decode: its causal
+            # length is its request's length minus the tokens after it in the
+            # request, seq_len[r] - (query_end[r] - 1 - t). Persistent buffer, so
+            # the graphs read this step's values.
+            assert metadata.seq_lens is not None
+            assert metadata.token_to_req_indices is not None
+            assert metadata.query_start_loc is not None
+            req = metadata.token_to_req_indices[:n_all]
+            flat = self._flat_seq_lens[:n_all]
+            torch.index_select(metadata.seq_lens, 0, req, out=flat)
+            flat.sub_(metadata.query_start_loc[1:].index_select(0, req))
+            flat.add_(self._token_offsets[:n_all])
+            metadata.flashinfer_flat_seq_lens = flat
         return metadata
 
     def update_draft_decode_metadata(
@@ -554,6 +584,28 @@ class DeepseekV4FlashInferMLAAttention(DeepseekV4Attention):
             )
             prefill_cu_cpu = query_start_loc_cpu[num_decodes : num_reqs + 1]
             prefill_lens_cpu = prefill_cu_cpu[1:] - prefill_cu_cpu[:-1]
+            max_prefill_q = int(prefill_lens_cpu.max().item())
+            flat = swa_metadata.flashinfer_flat_seq_lens
+            if flat is not None and max_prefill_q <= _FLAT_MAX_Q:
+                # Short queries as one-row decodes (VLLM_DSV41_FLAT_VERIFY): the
+                # indices are per token already; each carries its causal length.
+                flashinfer_trtllm_batch_decode_sparse_mla_dsv4(
+                    query=query[num_decode_tokens:num_tokens].unsqueeze(1),
+                    swa_kv_cache=swa_k_cache,
+                    workspace_buffer=workspace,
+                    sparse_indices=sparse_indices[num_decode_tokens:num_tokens],
+                    sparse_indices_are_storage_offsets=True,
+                    compressed_kv_cache=compressed_kv_cache,
+                    sparse_topk_lens=sparse_topk_lens[num_decode_tokens:num_tokens],
+                    seq_lens=flat[num_decode_tokens:num_tokens],
+                    out=output[num_decode_tokens:num_tokens].unsqueeze(1),
+                    bmm1_scale=bmm1_scale,
+                    bmm2_scale=bmm2_scale,
+                    sinks=self.attn_sink,
+                    cum_seq_lens_q=None,
+                    max_q_len=1,
+                )
+                return
             flashinfer_trtllm_batch_decode_sparse_mla_dsv4(
                 query=query[num_decode_tokens:num_tokens],
                 swa_kv_cache=swa_k_cache,
@@ -568,7 +620,7 @@ class DeepseekV4FlashInferMLAAttention(DeepseekV4Attention):
                 bmm2_scale=bmm2_scale,
                 sinks=self.attn_sink,
                 cum_seq_lens_q=prefill_cu,
-                max_q_len=int(prefill_lens_cpu.max().item()),
+                max_q_len=max_prefill_q,
             )
 
 
