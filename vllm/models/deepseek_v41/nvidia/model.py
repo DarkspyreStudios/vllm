@@ -1769,6 +1769,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             1 if name.endswith(("weight_scale_inv", "weight_scale")) else block_size[0]
         )
         dim = 1 if ".down_proj." in name else 0
+        if loaded_weight.dim() <= dim:
+            # Not a [rows, cols] weight (e.g. a quantization plugin's sign
+            # vectors or scalars): nothing to pad along the intermediate axis.
+            return loaded_weight
         mult = get_tensor_model_parallel_world_size() * step
         pad = cdiv(loaded_weight.shape[dim], mult) * mult - loaded_weight.shape[dim]
         if pad == 0:
