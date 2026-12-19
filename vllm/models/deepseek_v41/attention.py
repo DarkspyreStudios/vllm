@@ -69,6 +69,7 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
     triton_kernel_dispatcher_with_warmup,
 )
 from vllm.models.deepseek_v4.attention import fill_short_context_topk_indices
+from vllm.v1.worker.gpu import short_ctx
 from vllm.models.deepseek_v4.common.grouped_wo_a import DeepseekV4GroupedWoA
 from vllm.models.deepseek_v41.common.ops.fused_layout import Q_CHUNK
 from vllm.models.deepseek_v41.common.rope import build_deepseek_v4_rope
@@ -1731,10 +1732,15 @@ class DeepseekV4Indexer(nn.Module):
         attn_metadata = get_forward_context().attn_metadata
         if isinstance(attn_metadata, dict):
             indexer_metadata = cast(Any, attn_metadata[self.k_cache.prefix])
+            # Eager: the batch's own length decides. Capturing: only a short-context
+            # twin (vllm/v1/worker/gpu/short_ctx.py) whose bound allows it.
+            capturing = torch.cuda.is_current_stream_capturing()
+            bound = short_ctx.capture_bound() if capturing else None
             if (
-                indexer_metadata.max_seq_len // self.compress_ratio <= self.topk_tokens
-                and not torch.cuda.is_current_stream_capturing()
-            ):
+                not capturing
+                and indexer_metadata.max_seq_len // self.compress_ratio
+                <= self.topk_tokens
+            ) or (bound is not None and bound // self.compress_ratio <= self.topk_tokens):
                 # candidates num smaller than topk, every candidate is selected
                 # but we still need to build k cache
                 if self.owns_k:

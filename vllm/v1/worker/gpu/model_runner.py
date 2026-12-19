@@ -115,6 +115,7 @@ from vllm.v1.worker.extensible_kv_cache import (
     kv_cache_export_handle_types,
 )
 from vllm.v1.worker.gpu import pcp_manager as pcp
+from vllm.v1.worker.gpu import short_ctx
 from vllm.v1.worker.gpu.async_utils import (
     AsyncOutput,
     AsyncPoolingOutput,
@@ -2032,6 +2033,23 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # when encoder inputs are scheduled, because this step updates
             # cross-attention cache with dynamic encoder outputs.
             skip_compiled = True
+
+        if short_ctx.BOUNDS:
+            # Short-context twins (short_ctx.py): the batch's longest sequence after
+            # this step, plus a margin; unknown (no twin) with a prefill or a dummy.
+            max_seq_len = None
+            if batch_req_state is not None and not batch_req_state.has_prefill:
+                idx = batch_req_state.idx_mapping_np
+                max_seq_len = (
+                    int(
+                        (
+                            self.req_states.num_computed_tokens_np[idx]
+                            + batch_req_state.num_scheduled_tokens
+                        ).max()
+                    )
+                    + short_ctx.MARGIN
+                )
+            short_ctx.set_dispatch_max_seq_len(max_seq_len)
 
         batch_desc, dp_sync_state = dispatch_cg_and_sync_dp(
             self.cudagraph_manager,

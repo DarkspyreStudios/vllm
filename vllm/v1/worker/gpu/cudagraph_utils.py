@@ -48,6 +48,7 @@ from vllm.v1.hisparse.binding import unbind_hisparse_caches
 from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
 from vllm.v1.worker.gpu.block_table import BlockTables
+from vllm.v1.worker.gpu import short_ctx
 from vllm.v1.worker.gpu.cp_utils import prepare_dcp_local_seq_lens
 from vllm.v1.worker.gpu.cudagraph_warmup import descs_to_warm
 from vllm.v1.worker.gpu.input_batch import (
@@ -89,6 +90,9 @@ class BatchExecutionDescriptor:
     num_active_loras: int = 0
     # Number of microbatches the batch is split into (DBO). 1 means no splitting.
     num_ubatches: int = 1
+    # Short-context twin (short_ctx.py): serves only batches whose longest sequence
+    # is at most this bound; None serves any context.
+    ctx_bound: int | None = None
 
     def dummy_num_reqs(self, max_num_reqs: int) -> int:
         return self.num_reqs or min(self.num_tokens, max_num_reqs)
@@ -116,6 +120,7 @@ def _is_compatible(
     num_active_loras: int,
     max_query_len: int | None,
     num_ubatches: int,
+    max_seq_len: int | None = None,
 ) -> bool:
     # desc.uniform_token_count=None (PIECEWISE) can handle any uniform_token_count
     # desc.num_reqs=None means no request padding needed (PIECEWISE)
@@ -135,6 +140,10 @@ def _is_compatible(
         and desc.num_tokens >= num_tokens
         and desc.num_active_loras == num_active_loras
         and desc.num_ubatches == num_ubatches
+        and (
+            desc.ctx_bound is None
+            or (max_seq_len is not None and max_seq_len <= desc.ctx_bound)
+        )
     )
 
 
@@ -158,6 +167,9 @@ class CudaGraphManager:
     batches when one routine runs every batch, take token-keyed graphs of
     `prefill_cudagraph_capture_token_sizes`.
     """
+
+    # Whether FULL decode graphs get short-context twins (short_ctx.py).
+    SHORT_CTX_TWINS = False
 
     def __init__(
         self,
@@ -217,6 +229,11 @@ class CudaGraphManager:
         # that takes n requests.
         self._decode_descs: dict[
             tuple[int, int, int], list[BatchExecutionDescriptor]
+        ] = {}
+        # (query_len, num_active_loras, num_ubatches, ctx_bound) -> the
+        # short-context twins of _decode_descs, indexed the same way.
+        self._decode_twins: dict[
+            tuple[int, int, int, int], list[BatchExecutionDescriptor]
         ] = {}
         self._capture_descs: dict[CUDAGraphMode, list[BatchExecutionDescriptor]] = {}
 
@@ -388,13 +405,46 @@ class CudaGraphManager:
                 if ubatch_desc is not None:
                     token_keyed_descs.append(ubatch_desc)
 
+        # VLLM_SHORT_CTX_BOUNDS: each FULL decode graph (uniform or varlen) gets a
+        # twin per bound, captured with the bound published so the model takes its
+        # short-context branch (short_ctx.py).
+        decode_twins: list[BatchExecutionDescriptor] = []
+        if self.SHORT_CTX_TWINS and short_ctx.BOUNDS:
+
+            def twins_of(
+                descs: list[BatchExecutionDescriptor],
+            ) -> list[BatchExecutionDescriptor]:
+                return [
+                    replace(d, ctx_bound=bound)
+                    for d in descs
+                    if d.cg_mode == CUDAGraphMode.FULL
+                    and (d.uniform_token_count is not None or d.max_query_len is not None)
+                    and d.num_ubatches == 1
+                    for bound in short_ctx.BOUNDS
+                ]
+
+            decode_twins = twins_of(decode_descs)
+            token_twins = twins_of(token_keyed_descs)
+            token_keyed_descs.extend(token_twins)
+            if decode_twins or token_twins:
+                logger.info(
+                    "Short-context CUDA graph twins: %d (bounds %s)",
+                    len(decode_twins) + len(token_twins),
+                    short_ctx.BOUNDS,
+                )
+
+        def capture_order(d: BatchExecutionDescriptor) -> tuple[int, int]:
+            # Larger graphs first; within a size the unbounded graph first.
+            bound = d.ctx_bound if d.ctx_bound is not None else 1 << 62
+            return (-d.num_tokens, -bound)
+
         descs_by_mode: defaultdict[CUDAGraphMode, list[BatchExecutionDescriptor]] = (
             defaultdict(list)
         )
-        for desc in decode_descs + token_keyed_descs:
+        for desc in decode_descs + decode_twins + token_keyed_descs:
             descs_by_mode[desc.cg_mode].append(desc)
         for mode, descs in descs_by_mode.items():
-            descs.sort(key=lambda d: d.num_tokens, reverse=True)
+            descs.sort(key=capture_order)
             self._capture_descs[mode] = descs
 
         # A uniform decode batch looks up its request count among the graphs of
@@ -413,11 +463,34 @@ class CudaGraphManager:
                 assert desc.num_reqs is not None
                 table.extend([desc] * (desc.num_reqs + 1 - len(table)))
             self._decode_descs[decode_key] = table
+        twin_groups: defaultdict[
+            tuple[int, int, int, int], list[BatchExecutionDescriptor]
+        ] = defaultdict(list)
+        for desc in decode_twins:
+            assert desc.uniform_token_count is not None and desc.ctx_bound is not None
+            twin_groups[
+                (
+                    desc.uniform_token_count,
+                    desc.num_active_loras,
+                    desc.num_ubatches,
+                    desc.ctx_bound,
+                )
+            ].append(desc)
+        for twin_key, twin_group in twin_groups.items():
+            twin_table: list[BatchExecutionDescriptor] = []
+            for desc in sorted(twin_group, key=lambda d: d.num_tokens):
+                assert desc.num_reqs is not None
+                twin_table.extend([desc] * (desc.num_reqs + 1 - len(twin_table)))
+            self._decode_twins[twin_key] = twin_table
 
         for mode in (CUDAGraphMode.FULL, CUDAGraphMode.PIECEWISE):
+            # Within a size, twins before the unbounded graph, smallest bound first.
             mode_descs = sorted(
                 (d for d in token_keyed_descs if d.cg_mode == mode),
-                key=lambda d: d.num_tokens,
+                key=lambda d: (
+                    d.num_tokens,
+                    d.ctx_bound if d.ctx_bound is not None else 1 << 62,
+                ),
             )
             for num_active_loras in self.lora_capture_cases:
                 lora_descs = [
@@ -507,6 +580,8 @@ class CudaGraphManager:
                 if is_global_first_rank():
                     descs = tqdm(descs, desc=f"{progress_bar_desc} ({mode.name})")
                 for desc in descs:
+                    # A short-context twin captures the model's short branch.
+                    short_ctx.set_capture_bound(desc.ctx_bound)
                     # Prepare inputs and get forward function
                     forward_fn = create_forward_fn(desc)
                     if desc in to_warm:
@@ -552,6 +627,7 @@ class CudaGraphManager:
                             self._capture_mem_samples.append(free_before - free_after)
                         self.graphs[desc] = graph
                         compilation_counter.num_cudagraph_captured += 1
+                short_ctx.set_capture_bound(None)
 
         self._graphs_captured = True
 
@@ -579,6 +655,7 @@ class CudaGraphManager:
         graph.
         """
         effective_loras = self._resolve_effective_loras(num_active_loras)
+        max_seq_len = short_ctx.dispatch_max_seq_len()
         if self._graphs_captured and num_tokens > 0:
             candidates = self._candidates.get((num_tokens, effective_loras), [])
             if uniform_token_count is not None:
@@ -588,6 +665,14 @@ class CudaGraphManager:
                 n = cdiv(num_tokens, uniform_token_count)
                 if n < len(decode_descs):
                     candidates = [decode_descs[n], *candidates]
+                # The smallest short-context twin that covers the batch goes first.
+                bound = short_ctx.covering_bound(max_seq_len)
+                if bound is not None:
+                    twins = self._decode_twins.get(
+                        (uniform_token_count, effective_loras, num_ubatches, bound), []
+                    )
+                    if n < len(twins):
+                        candidates = [twins[n], *candidates]
             for desc in candidates:
                 if _is_compatible(
                     desc,
@@ -597,6 +682,7 @@ class CudaGraphManager:
                     effective_loras,
                     max_query_len,
                     num_ubatches,
+                    max_seq_len,
                 ):
                     return desc
         return BatchExecutionDescriptor(
@@ -643,6 +729,8 @@ class CudaGraphManager:
 
 class ModelCudaGraphManager(CudaGraphManager):
     """CudaGraphManager with model-specific capture and hidden state management."""
+
+    SHORT_CTX_TWINS = True
 
     def __init__(
         self,

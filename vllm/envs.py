@@ -242,6 +242,8 @@ if TYPE_CHECKING:
     VLLM_DSV41_SWA_BATCH: bool = False
     VLLM_DSV41_SWA_BATCH_FILE: str | None = None
     VLLM_MOE_GATE_FIRST: bool = False
+    VLLM_SHORT_CTX_BOUNDS: str = ""
+    VLLM_SHORT_CTX_MARGIN: int = 16
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1867,6 +1869,12 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # MoE runner: apply the router gate before the shared experts fork onto the
     # aux stream, instead of after. Same math on each stream.
     "VLLM_MOE_GATE_FIRST": lambda: os.getenv("VLLM_MOE_GATE_FIRST", "0") == "1",
+    # Comma-separated context bounds: each FULL decode CUDA graph of the target
+    # model gets a twin per bound that serves only batches whose longest
+    # sequence fits it (vllm/v1/worker/gpu/short_ctx.py). Empty turns it off.
+    "VLLM_SHORT_CTX_BOUNDS": lambda: os.getenv("VLLM_SHORT_CTX_BOUNDS", ""),
+    # Tokens added to a batch's longest sequence before picking a twin.
+    "VLLM_SHORT_CTX_MARGIN": lambda: int(os.getenv("VLLM_SHORT_CTX_MARGIN", "16")),
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
