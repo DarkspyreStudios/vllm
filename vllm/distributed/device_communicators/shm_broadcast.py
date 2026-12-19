@@ -68,6 +68,11 @@ if TYPE_CHECKING:
     )
 
 VLLM_RINGBUFFER_WARNING_INTERVAL = envs.VLLM_RINGBUFFER_WARNING_INTERVAL
+# A remote reader (a worker on another node) busy-polls its socket for this long after each message before it falls
+# back to sleeping in zmq's poll; 0 (default) keeps the plain blocking poll. A thread woken from an idle core starts
+# late (~0.4 ms on GB10), and with tensor parallelism across nodes every other rank then waits for it at the step's
+# first collective; decode steps arrive well inside the window, an idle server still sleeps.
+REMOTE_SPIN_SECONDS = envs.VLLM_MQ_REMOTE_SPIN_MS / 1000
 # Cap on how long an idle reader parks before re-reading the authoritative SHM
 # written-flag. Bounds lost-notify recovery latency to ~5s while the periodic
 # wakeup stays negligible (one flag check per reader every 5s).
@@ -1053,7 +1058,10 @@ class MessageQueue:
                 obj = MessageQueue.recv(self.local_socket, timeout)
                 self._pending_overflow = False
         elif self._is_remote_reader:
-            obj = MessageQueue.recv(self.remote_socket, timeout)
+            if REMOTE_SPIN_SECONDS > 0:
+                obj = MessageQueue.recv_spin(self.remote_socket, timeout, REMOTE_SPIN_SECONDS)
+            else:
+                obj = MessageQueue.recv(self.remote_socket, timeout)
         else:
             raise RuntimeError("Only readers can dequeue")
         return obj
@@ -1064,6 +1072,20 @@ class MessageQueue:
         timeout_ms = None if timeout is None else max(0, int(timeout * 1000))
         if not socket.poll(timeout=timeout_ms):
             raise TimeoutError
+        recv, *recv_oob = socket.recv_multipart(copy=False)
+        return pickle.loads(recv, buffers=recv_oob)
+
+    @staticmethod
+    def recv_spin(socket: zmq.Socket, timeout: float | None, spin: float) -> Any:
+        """recv(), polling without sleeping for up to `spin` seconds before the blocking poll (the same timeout)."""
+        start = time.monotonic()
+        while not socket.poll(timeout=0):
+            elapsed = time.monotonic() - start
+            if timeout is not None and elapsed >= timeout:
+                raise TimeoutError
+            if elapsed >= spin:
+                left = None if timeout is None else max(0.0, timeout - elapsed)
+                return MessageQueue.recv(socket, left)
         recv, *recv_oob = socket.recv_multipart(copy=False)
         return pickle.loads(recv, buffers=recv_oob)
 
