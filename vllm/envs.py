@@ -234,6 +234,7 @@ if TYPE_CHECKING:
     VLLM_MOE_SKIP_PADDING: bool = True
     VLLM_DSV41_EXPERT_COUNTS: str = ""
     VLLM_DSV41_MHC_OVERLAP: bool = False
+    VLLM_DSV41_ROPE_CAP: bool = True
     VLLM_ENGRAM_DISK_SPIN_MS: int = 0
     VLLM_ENGRAM_DISK_KEEPALIVE_US: int = 2000
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
@@ -1833,6 +1834,9 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # DeepSeek V4.1: also run mHC's coefficient overlap on family-120 Blackwell
     # (GB10). Not bit-identical to the default path.
     "VLLM_DSV41_MHC_OVERLAP": lambda: os.getenv("VLLM_DSV41_MHC_OVERLAP", "0") == "1",
+    # DeepSeek V4: build the fp32 RoPE tables only to the furthest scheduled
+    # position plus 2048 rows; 0 builds them whole.
+    "VLLM_DSV41_ROPE_CAP": lambda: os.getenv("VLLM_DSV41_ROPE_CAP", "1") != "0",
     # DeepSeek V4.1 Engram disk_offload: milliseconds the reader's proxy thread
     # keeps spinning after a lookup (0 keeps the CUDA host node and thread pool).
     "VLLM_ENGRAM_DISK_SPIN_MS": lambda: int(
