@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 import torch
 import torch.nn.functional as F
 
+import vllm.envs as envs
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.config.parallel import ExpertPlacementStrategy
 from vllm.distributed import (
@@ -984,6 +985,18 @@ class MoERunner(MoERunnerInterface):
         # TODO(bnell): this can be removed after MK migration is complete.
         self.routed_experts._ensure_moe_quant_config_init()
 
+        # VLLM_MOE_GATE_FIRST=1: the router GEMM goes into the stream before the
+        # shared experts fork to the aux stream. The router feeds top-k and the
+        # routed experts (the critical path); forked first, the shared expert's
+        # blocks take the SMs and the router waits for them.
+        gate_first = (
+            envs.VLLM_MOE_GATE_FIRST
+            and self.gate is not None
+            and not self._fse_fuse_gate
+        )
+        if gate_first:
+            router_logits, _ = self.gate(hidden_states)
+
         # If using multi-stream overlap for shared experts, we must launch it
         # before routed expert dispatch.
         shared_experts_overlapping = False
@@ -995,7 +1008,7 @@ class MoERunner(MoERunnerInterface):
         # If the Runner holds the gate, apply it after the stream sync,
         # so it can run overlapped with the
         # NOTE: in future PR, MoE runner will always hold the gate.
-        if self.gate is not None:
+        if self.gate is not None and not gate_first:
             if self._fse_fuse_gate:
                 router_logits = dispatch_unquantized_gemm()(
                     self, hidden_states, self._combined_gate_weight, None

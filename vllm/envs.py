@@ -241,6 +241,7 @@ if TYPE_CHECKING:
     VLLM_SM12X_BMM_STREAMS: bool = False
     VLLM_DSV41_SWA_BATCH: bool = False
     VLLM_DSV41_SWA_BATCH_FILE: str | None = None
+    VLLM_MOE_GATE_FIRST: bool = False
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1863,6 +1864,9 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # A file whose "1" or "0" switches VLLM_DSV41_SWA_BATCH while serving, for
     # an A/B in one boot.
     "VLLM_DSV41_SWA_BATCH_FILE": lambda: os.getenv("VLLM_DSV41_SWA_BATCH_FILE") or None,
+    # MoE runner: apply the router gate before the shared experts fork onto the
+    # aux stream, instead of after. Same math on each stream.
+    "VLLM_MOE_GATE_FIRST": lambda: os.getenv("VLLM_MOE_GATE_FIRST", "0") == "1",
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
