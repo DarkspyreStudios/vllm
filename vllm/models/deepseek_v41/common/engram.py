@@ -52,7 +52,7 @@ from vllm.distributed.parallel_state import GroupCoordinator, in_the_same_node_a
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
-from vllm.model_executor.layers.linear import ColumnParallelLinear
+from vllm.model_executor.layers.linear import ColumnParallelLinear, RowParallelLinear
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.layers.quantization.utils.quant_utils import kMxfp8Dynamic
 from vllm.model_executor.utils import set_weight_attrs
@@ -1914,6 +1914,44 @@ class EngramBatch:
             values.shape,
             kMxfp8Dynamic,
         )
+def engram_wkv_row_parallel(
+    embedding: ParallelEngramEmbedding, use_sequence_parallel: bool
+) -> bool:
+    """Whether wkv runs row-parallel over the hash heads (opt-in with
+    VLLM_ENGRAM_WKV_ROWPAR=1, which must match on every rank).
+
+    The gathered rows are head-major, so a rank whose heads are one equal,
+    contiguous share in TP rank order already holds wkv's input-row shard:
+    it projects those rows alone and one all-reduce of the partial products
+    replaces the all-gather of the rows and the all-gather of wkv's output.
+    Padded heads and DP-sharded tables (other replicas' heads in the rows)
+    break that, and sequence parallelism shards tokens, so those cases and
+    TP=1 keep the column-parallel layout. Every condition reads state the
+    TP ranks share, so all ranks take the same layout.
+    """
+    if not envs.VLLM_ENGRAM_WKV_ROWPAR:
+        return False
+    tp_size = embedding.tp_size
+    if tp_size == 1:
+        return False
+    if use_sequence_parallel:
+        reason = "sequence parallelism shards tokens, not hash heads"
+    elif embedding.dp_size > 1:
+        reason = f"the tables are DP-sharded over {embedding.dp_size} replicas"
+    elif embedding.part_n_hash_cols * tp_size != embedding.n_hash_cols:
+        reason = (
+            f"{embedding.n_hash_cols} hash heads do not split into "
+            f"{tp_size} equal shares"
+        )
+    else:
+        part = embedding.part_n_hash_cols
+        assert embedding.head_start == get_tensor_model_parallel_rank() * part
+        return True
+    logger.warning_once(
+        "VLLM_ENGRAM_WKV_ROWPAR ignored, Engram wkv stays column-parallel: %s",
+        reason,
+    )
+    return False
 
 
 class Engram(nn.Module):
@@ -1933,6 +1971,7 @@ class Engram(nn.Module):
     # TP-sharded heads and wkv output (set_column_gather); None uses the TP
     # group's.
     _gather_columns: Callable[[torch.Tensor], torch.Tensor] | None = None
+    wkv_row_parallel: bool = False
 
     def __init__(
         self,
@@ -1977,12 +2016,35 @@ class Engram(nn.Module):
 
     def _create_wkv(
         self, input_size: int, quant_config: QuantizationConfig | None, prefix: str
-    ) -> ColumnParallelLinear:
+    ) -> ColumnParallelLinear | RowParallelLinear:
+        output_size = self.dim * (self.hc_mult + 1)
+        self.wkv_row_parallel = engram_wkv_row_parallel(
+            self.embed_tokens, self.use_sequence_parallel
+        )
+        if self.wkv_row_parallel:
+            # This rank's own heads are wkv's input rows: project them without
+            # gathering and all-reduce the partial products (one collective
+            # instead of two, the same weight bytes a rank).
+            logger.info_once(
+                "Engram wkv row-parallel (VLLM_ENGRAM_WKV_ROWPAR): %d hash heads "
+                "a rank, one all-reduce of [tokens, %d] a layer",
+                self.embed_tokens.part_n_hash_cols,
+                output_size,
+            )
+            return RowParallelLinear(
+                input_size,
+                output_size,
+                bias=False,
+                reduce_results=True,
+                quant_config=quant_config,
+                return_bias=False,
+                prefix=prefix,
+            )
         # Without sequence parallelism every TP rank holds every token, so
         # shard the output columns instead of replicating the projection.
         return ColumnParallelLinear(
             input_size,
-            self.dim * (self.hc_mult + 1),
+            output_size,
             bias=False,
             gather_output=True,
             quant_config=quant_config,
@@ -2087,11 +2149,14 @@ class Engram(nn.Module):
         sequence parallelism or a DP-shared table."""
         assert self.embed_tokens.tp_size > 1 and self.embed_tokens.dp_size == 1
         assert not self.use_sequence_parallel and self._batch is None
+        # A row-parallel wkv keeps this rank's heads ungathered and all-reduces.
+        assert not self.wkv_row_parallel
         self._gather_columns = gather
         self.wkv.gather_output = False
 
     def embed(self, hash_ids: torch.Tensor) -> torch.Tensor:
-        """Gather heads, returning only local tokens when SP is enabled."""
+        """Gather heads, returning only local tokens when SP is enabled and
+        only this rank's heads (wkv's input rows) when wkv is row-parallel."""
         rows = self._ready_rows(hash_ids.shape[0])
         if self.embed_tokens.tp_size == 1:
             return rows[:, : self.embed_tokens.n_hash_cols]
@@ -2113,6 +2178,8 @@ class Engram(nn.Module):
                 local_heads * dim,
             )
             return out
+        if self.wkv_row_parallel:
+            return rows
         rows = tensor_model_parallel_all_gather(rows, dim=1)
         return rows[:, : self.embed_tokens.n_hash_cols]
 

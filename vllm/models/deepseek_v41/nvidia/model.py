@@ -1588,6 +1588,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             and layer.engram.embed_tokens.tp_size > 1
             and layer.engram.embed_tokens.dp_size == 1
             and layer.engram._batch is None
+            # A row-parallel wkv gathers neither its heads nor its output.
+            and not layer.engram.wkv_row_parallel
         ]
         if not engrams:
             return

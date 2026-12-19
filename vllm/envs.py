@@ -237,6 +237,7 @@ if TYPE_CHECKING:
     VLLM_DSV41_ROPE_CAP: bool = True
     VLLM_ENGRAM_DISK_SPIN_MS: int = 0
     VLLM_ENGRAM_DISK_KEEPALIVE_US: int = 2000
+    VLLM_ENGRAM_WKV_ROWPAR: bool = False
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1847,6 +1848,9 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ENGRAM_DISK_KEEPALIVE_US": lambda: int(
         os.getenv("VLLM_ENGRAM_DISK_KEEPALIVE_US", "2000")
     ),
+    # DeepSeek V4.1 at TP > 1: run Engram's wkv row-parallel over the hash heads
+    # (one all-reduce instead of two all-gathers). Must match on every rank.
+    "VLLM_ENGRAM_WKV_ROWPAR": lambda: os.getenv("VLLM_ENGRAM_WKV_ROWPAR", "0") == "1",
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
