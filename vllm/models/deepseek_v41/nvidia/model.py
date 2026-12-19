@@ -1913,9 +1913,12 @@ class DeepseekV41LLMForCausalLM(
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
         if get_pp_group().is_last_rank:
+            # The quant config may quantize the head (a no-op for the checkpoint's own FP8 config, which
+            # hands embeddings no method). The DSpark drafter shares this module, so it reads the same head.
             self.lm_head = ParallelLMHead(
                 config.vocab_size,
                 config.hidden_size,
+                quant_config=vllm_config.quant_config,
                 prefix=maybe_prefix(prefix, "lm_head"),
             )
         else:
