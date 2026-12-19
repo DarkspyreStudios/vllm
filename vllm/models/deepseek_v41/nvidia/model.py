@@ -1826,6 +1826,9 @@ def _linear_scale_param_name(vllm_config: VllmConfig, expert_dtype: str) -> str:
     return "weight_scale" if use_mxfp8 else "weight_scale_inv"
 
 
+HEAD_PIECES = r"^head\.(trellis|suh|svh|mul1|mcg)$"
+
+
 def _make_deepseek_v4_weights_mapper(
     expert_dtype: str, linear_scale_name: str = "weight_scale_inv"
 ) -> WeightsMapper:
@@ -1850,6 +1853,9 @@ def _make_deepseek_v4_weights_mapper(
             re.compile(r"(engram\.embed)\.scale$"): r"\1_tokens.weight_scale_inv",
             re.compile(r"\.scale$"): f".{linear_scale_name}",
         }
+    # A quantized head stored as pieces (e.g. EXL3: head.trellis / suh / svh / mul1)
+    # loads into lm_head like head.weight does.
+    scale_regex[re.compile(HEAD_PIECES)] = r"lm_head.\1"
     return WeightsMapper(
         orig_to_new_prefix={
             "layers.": "model.layers.",
