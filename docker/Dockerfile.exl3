@@ -1,3 +1,5 @@
+# check=skip=InvalidDefaultArgInFrom
+# BASE has no default: the script always passes the vLLM image it built, and a default tag would name an unrelated image.
 # Adds DeepSeek-V4.1 EXL3 serving to a GB10 vLLM image from docker/build-gb10.sh: exllamav3 v1.6.0 (MIT, turboderp-org),
 # compiled here for sm_121 against the image's own torch and nvcc, and the plugins/exl3_moe vLLM plugin. Both install
 # with --no-deps, so pip never touches the image's torch, NCCL or vLLM. The plugin's own CUDA kernels compile on first
