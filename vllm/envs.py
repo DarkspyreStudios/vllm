@@ -234,6 +234,8 @@ if TYPE_CHECKING:
     VLLM_MOE_SKIP_PADDING: bool = True
     VLLM_DSV41_EXPERT_COUNTS: str = ""
     VLLM_DSV41_MHC_OVERLAP: bool = False
+    VLLM_ENGRAM_DISK_SPIN_MS: int = 0
+    VLLM_ENGRAM_DISK_KEEPALIVE_US: int = 2000
     VLLM_STEP5_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_SHARD_SP_SHARED_EXPERT: bool = False
     VLLM_KIMI_K3_HYBRID_EP_MOE: bool = False
@@ -1831,6 +1833,16 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # DeepSeek V4.1: also run mHC's coefficient overlap on family-120 Blackwell
     # (GB10). Not bit-identical to the default path.
     "VLLM_DSV41_MHC_OVERLAP": lambda: os.getenv("VLLM_DSV41_MHC_OVERLAP", "0") == "1",
+    # DeepSeek V4.1 Engram disk_offload: milliseconds the reader's proxy thread
+    # keeps spinning after a lookup (0 keeps the CUDA host node and thread pool).
+    "VLLM_ENGRAM_DISK_SPIN_MS": lambda: int(
+        os.getenv("VLLM_ENGRAM_DISK_SPIN_MS", "0")
+    ),
+    # While the Engram disk reader spins, a 4 KiB read every this many
+    # microseconds keeps the drive awake (0 turns it off).
+    "VLLM_ENGRAM_DISK_KEEPALIVE_US": lambda: int(
+        os.getenv("VLLM_ENGRAM_DISK_KEEPALIVE_US", "2000")
+    ),
     # Step5 SP dense/shared MLPs: opt into TP-sharded weights with AG/RS
     # instead of replicated weights and local-token computation.
     "VLLM_STEP5_SHARD_SP_SHARED_EXPERT": lambda: bool(
@@ -2644,6 +2656,9 @@ def compile_factors() -> dict[str, object]:
         "VLLM_RINGBUFFER_WARNING_INTERVAL",
         # How long a remote MessageQueue reader polls; host-side only.
         "VLLM_MQ_REMOTE_SPIN_MS",
+        # How the Engram disk reader waits and keeps the drive awake; host-side only.
+        "VLLM_ENGRAM_DISK_SPIN_MS",
+        "VLLM_ENGRAM_DISK_KEEPALIVE_US",
         "VLLM_DEBUG_DUMP_PATH",
         # Expert-load dump directory; the counting runs in eager or CUDA graph
         # regions only (DeepSeek-V4.1 on ROCm is not torch.compiled).

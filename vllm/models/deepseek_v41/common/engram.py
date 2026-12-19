@@ -33,6 +33,7 @@ import numpy as np
 import torch
 from torch import nn
 
+import vllm.envs as envs
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.distributed import (
@@ -1220,15 +1221,31 @@ class ParallelEngramEmbedding(nn.Module):
                 disk_cache_rows,
                 disk_threads,
             )
+            # Spin mode (VLLM_ENGRAM_DISK_SPIN_MS > 0): the lookup waits on a
+            # flag in pinned memory that one spinning proxy thread sets after
+            # reading the rows with one batch of O_DIRECT AIO reads, instead of
+            # a CUDA host node and a woken thread pool (engram_disk.cpp).
+            spin_ms = envs.VLLM_ENGRAM_DISK_SPIN_MS
+            mode = (
+                self._disk.enable_spin(
+                    spin_ms,
+                    256,
+                    envs.VLLM_ENGRAM_DISK_KEEPALIVE_US,
+                    512,
+                )
+                if spin_ms > 0
+                else self._disk.mode()
+            )
             logger.info(
                 "Engram table read from disk at lookup time: %d rows x %d "
-                "(%.2f GiB) from %s, %d reader threads, %d cached rows",
+                "(%.2f GiB) from %s, %d reader threads, %d cached rows; %s",
                 self.part_num_embeddings,
                 dim,
                 self.part_num_embeddings * (dim + dim // block_size) / 1024**3,
                 weight_file,
                 disk_threads,
                 disk_cache_rows,
+                mode,
             )
         elif cpu_offload and not self.weight.is_meta:
             # Constant dummy values avoid randomizing huge CPU lookup tables.
