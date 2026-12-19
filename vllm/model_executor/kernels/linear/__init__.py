@@ -205,6 +205,9 @@ from vllm.model_executor.kernels.linear.mxfp8.deep_gemm import (
 from vllm.model_executor.kernels.linear.mxfp8.emulation import (
     EmulationMxfp8LinearKernel,
 )
+from vllm.model_executor.kernels.linear.mxfp8.sm12x_bmm import (
+    Sm12xMarlinMxfp8BmmLinearKernel,
+)
 from vllm.model_executor.kernels.linear.mxfp8.flashinfer import (
     FlashInferCutedslMxfp8LinearKernel,
     FlashInferCutlassMxfp8LinearKernel,
@@ -1126,7 +1129,11 @@ def init_mxfp8_linear_kernel(
     possible: list[type[Mxfp8LinearKernel]]
     if bmm_batch_size is not None:
         possible = (
-            [DeepGemmMxfp8BmmLinearKernel, EmulationMxfp8LinearKernel]
+            [
+                DeepGemmMxfp8BmmLinearKernel,
+                Sm12xMarlinMxfp8BmmLinearKernel,
+                EmulationMxfp8LinearKernel,
+            ]
             if current_platform.is_cuda()
             else []
         )
