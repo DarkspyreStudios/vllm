@@ -98,6 +98,30 @@ from vllm.v1.kv_cache_interface import (
 
 logger = init_logger(__name__)
 
+# Decode-size bf16 input projections (the compressor's wkv / wgate, the indexer's
+# weights_proj and wk) on the EXL3 plugin's row GEMM when EXL3_ROWMM=1
+# (vllm_exl3_moe/rowmm.py); otherwise, or for shapes it does not take, the layer.
+try:
+    from vllm_exl3_moe import rowmm as _rowmm
+except ImportError:
+    _rowmm = None
+
+
+def _rowmm_for(vllm_config: VllmConfig) -> Any:
+    """The plugin's row GEMM for a layer, or None. A LoRA adapter wraps these
+    layers, and the row GEMM reads only the base weight, so LoRA keeps the layer."""
+    return _rowmm if vllm_config.lora_config is None else None
+
+
+def _rowmm_or_none(
+    rowmm: Any, x: torch.Tensor, w: torch.Tensor, out_dtype: torch.dtype
+) -> torch.Tensor | None:
+    """x @ w.T as out_dtype on the plugin's row GEMM, or None when it does not apply."""
+    if rowmm is not None and rowmm.ok(x, w):
+        return rowmm.mm(x, w, out_dtype)
+    return None
+
+
 # From this many tokens, a layer with shard_fused_wqa_wkv set projects one token
 # shard per TP rank and all-gathers the result.
 _SHARD_FUSED_WQA_WKV_MIN_TOKENS = 2048
@@ -397,6 +421,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
         self.layer_id = layer_id
 
         self.prefix = prefix  # Alias for compatibility with compressor
+        self._rowmm = _rowmm_for(vllm_config)
         self.use_pcp = vllm_config.parallel_config.prefill_context_parallel_size > 1
         self.hidden_size = config.hidden_size
         self.n_heads = config.num_attention_heads
@@ -1082,6 +1107,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
             compressor = self.compressor
 
             def compressor_kv_score() -> torch.Tensor:
+                kv_score = _rowmm_or_none(
+                    self._rowmm,
+                    hidden_states,
+                    compressor.fused_wkv_wgate.weight,
+                    torch.float32,
+                )
+                if kv_score is not None:
+                    return kv_score
                 return compressor.fused_wkv_wgate(hidden_states)
 
             aux_fns[0] = compressor_kv_score
@@ -1090,6 +1123,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
             indexer = self.indexer
 
             def indexer_weights_proj() -> torch.Tensor:
+                weights = _rowmm_or_none(
+                    self._rowmm,
+                    hidden_states,
+                    indexer.weights_proj.weight,
+                    hidden_states.dtype,
+                )
+                if weights is not None:
+                    return weights
                 # ReplicatedLinear returns (output, bias); bias is None.
                 weights, _ = indexer.weights_proj(hidden_states)
                 return weights
@@ -1475,6 +1516,7 @@ class DeepseekV4Indexer(nn.Module):
     ):
         super().__init__()
         self.vllm_config = vllm_config
+        self._rowmm = _rowmm_for(vllm_config)
         self.config = config
         self.quant_config = quant_config
         self.topk_tokens = config.index_topk
@@ -1624,7 +1666,9 @@ class DeepseekV4Indexer(nn.Module):
         # ReplicatedLinear returns (output, bias); bias is None. Rows at
         # non-boundary tokens hold garbage latent and are skipped by the
         # store kernel.
-        k_pre, _ = self.wk(latent)
+        k_pre = _rowmm_or_none(self._rowmm, latent, self.wk.weight, latent.dtype)
+        if k_pre is None:
+            k_pre, _ = self.wk(latent)
         indexer_k_norm_rope_store(
             k_pre,
             positions,
