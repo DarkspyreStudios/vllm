@@ -2078,6 +2078,15 @@ class DeepseekV41LLMForCausalLM(
             ):
                 if layer.engram is not None:
                     layer.engram.embed_tokens.collapse_huge_pages()
+        # An out-of-tree quant plugin may prefetch per-layer weights into L2
+        # (vllm_exl3_moe: the mHC mix weights and router gates); a no-op
+        # unless that plugin is installed and its prefetch is switched on.
+        try:
+            from vllm_exl3_moe.l2pf import register_decoder_layers
+        except ImportError:
+            register_decoder_layers = None
+        if register_decoder_layers is not None:
+            register_decoder_layers(self.model)
 
     def get_expert_mapping(self) -> list[tuple[str, str, int, str]]:
         return self.model.get_expert_mapping()
