@@ -1565,6 +1565,8 @@ class ParallelEngramEmbedding(nn.Module):
             BLOCK_R=16,
             GRID=grid,
             SORTED=True,
+            PACKED=out.dtype == torch.uint8,
+            OUT_STRIDE=out.stride(0),
         )
         if not capturing:
             self._disk_done.record(stream)
