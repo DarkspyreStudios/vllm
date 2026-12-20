@@ -1537,10 +1537,10 @@ class ParallelEngramEmbedding(nn.Module):
         )
         if self._disk_views is None:
             self._disk_views = (
-                get_accelerator_view_from_cpu_tensor(
+                current_platform.get_accelerator_view_from_cpu_tensor(
                     self._disk_w.view(torch.float8_e4m3fn)
                 ),
-                get_accelerator_view_from_cpu_tensor(self._disk_s),
+                current_platform.get_accelerator_view_from_cpu_tensor(self._disk_s),
             )
         weight, scales = self._disk_views
         tiles = triton.cdiv(rows, 16)
