@@ -246,6 +246,14 @@ class DeepseekV41Exl3Config(DeepseekV4FP8Config):
                 k = self.exl3_settings.drafter_k("main_proj")
                 if k:
                     return Exl3DenseLinearMethod("main_proj", k, layer_idx=-1, prefetch=False)
+            # drafter's stacked context WKV (replicated): each shard is one
+            # draft layer's wkv, at the fused wq_a + wkv pair's K.
+            elif prefix.endswith("context_wkv_proj"):
+                k = self.exl3_settings.drafter_k("attn.wq_a")
+                if k:
+                    return Exl3DenseLinearMethod(
+                        "context_wkv_proj", k, layer_idx=-1, prefetch=False
+                    )
             else:
                 m = _ENGRAM_WKV.search(prefix)
                 k = int(self.exl3_settings.dense.get("engram", {}).get("wkv", 0)) if m else 0
